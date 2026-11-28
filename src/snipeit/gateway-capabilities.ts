@@ -212,6 +212,16 @@ export const GATEWAY_CAPABILITIES: readonly SnipeItCapability[] = [
     safetyNotes: [TOKEN_USER_NOTE, 'On a license that is not reassignable, a freed seat cannot be used again.'],
     keywords: ['license', 'licens', 'seat', 'frigiv', 'release'],
   },
+  ...(['asset', 'license', 'accessory', 'consumable'] as const).map(kind => ({
+    id: `snipeit_delete_${kind}`,
+    title: `Delete ${kind} that was never handed out (Snipe-IT)`,
+    description: `Delete a ${kind} that was never handed out. A ${kind} with history is refused.`,
+    risk: 'write' as const,
+    examples: [{ [`${kind}Id`]: 7 }],
+    identifierFormats: [`${kind}Id (number).`],
+    safetyNotes: [TOKEN_USER_NOTE, 'Reads the record and its activity first; Snipe-IT soft-deletes it.'],
+    keywords: ['delete', 'slet', 'remove', 'fjern', kind],
+  })),
 ];
 
 /** The gateway capabilities the instance offers that match the query, best first. */

@@ -106,7 +106,7 @@ export type GatewayReadonlyJsonValue =
 
 /** One Snipe-IT API request a tool may make: the method and the path template on the customer's Snipe-IT address. */
 export interface GatewayUpstreamOperation {
-  readonly method: 'GET' | 'POST' | 'PATCH';
+  readonly method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   readonly path: string;
 }
 
@@ -160,6 +160,7 @@ const API = '/api/v1';
 const get = (path: string): GatewayUpstreamOperation => ({ method: 'GET', path: `${API}${path}` });
 const post = (path: string): GatewayUpstreamOperation => ({ method: 'POST', path: `${API}${path}` });
 const patch = (path: string): GatewayUpstreamOperation => ({ method: 'PATCH', path: `${API}${path}` });
+const del = (path: string): GatewayUpstreamOperation => ({ method: 'DELETE', path: `${API}${path}` });
 
 /** The gateway's tools, with their own titles and descriptions. */
 const GATEWAY_TOOLS: ReadonlyArray<{
@@ -348,6 +349,39 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     riskLevel: 'write',
     summary: 'Snipe-IT license seat freed.',
     upstream: [patch('/licenses/{licenseId}/seats/{seatId}')],
+  },
+  {
+    name: 'delete_asset',
+    title: 'Delete Snipe-IT asset that was never handed out',
+    description:
+      'Delete a hardware asset that was never handed out: not checked out, never checked out or in, never requested or audited, no maintenance, and nothing assigned to it. Reads it and its activity first and refuses one with history; a check that cannot be made (a field left out, more than 100 activity entries, activity in another language than English) deletes nothing. Snipe-IT soft-deletes: the record is kept, marked deleted. Reads it again afterwards: deleted is true only when it is gone or marked deleted, otherwise unknown.',
+    riskLevel: 'destructive',
+    summary: 'Snipe-IT asset delete.',
+    upstream: [get('/hardware/{assetId}'), get('/maintenances'), get('/reports/activity'), del('/hardware/{assetId}')],
+  },
+  {
+    name: 'delete_license',
+    title: 'Delete Snipe-IT license that was never handed out',
+    description: 'Delete a license whose seats are all free and that was never assigned. Reads it and its activity first and refuses one with history; a check that cannot be made (a field left out, more than 100 activity entries, activity in another language than English) deletes nothing. Snipe-IT soft-deletes: the record is kept, marked deleted. Reads it again afterwards: deleted is true only when it is gone or marked deleted, otherwise unknown.',
+    riskLevel: 'destructive',
+    summary: 'Snipe-IT license delete.',
+    upstream: [get('/licenses/{licenseId}'), get('/reports/activity'), del('/licenses/{licenseId}')],
+  },
+  {
+    name: 'delete_accessory',
+    title: 'Delete Snipe-IT accessory that was never handed out',
+    description: 'Delete an accessory with every unit in stock and no checkouts, never handed out. Reads it and its activity first and refuses one with history; a check that cannot be made (a field left out, more than 100 activity entries, activity in another language than English) deletes nothing. Snipe-IT soft-deletes: the record is kept, marked deleted. Reads it again afterwards: deleted is true only when it is gone or marked deleted, otherwise unknown.',
+    riskLevel: 'destructive',
+    summary: 'Snipe-IT accessory delete.',
+    upstream: [get('/accessories/{accessoryId}'), get('/reports/activity'), del('/accessories/{accessoryId}')],
+  },
+  {
+    name: 'delete_consumable',
+    title: 'Delete Snipe-IT consumable that was never handed out',
+    description: 'Delete a consumable with every unit left, never handed out. Reads it and its activity first and refuses one with history; a check that cannot be made (a field left out, more than 100 activity entries, activity in another language than English) deletes nothing. Snipe-IT soft-deletes: the record is kept, marked deleted. Reads it again afterwards: deleted is true only when it is gone or marked deleted, otherwise unknown.',
+    riskLevel: 'destructive',
+    summary: 'Snipe-IT consumable delete.',
+    upstream: [get('/consumables/{consumableId}'), get('/reports/activity'), del('/consumables/{consumableId}')],
   },
 ];
 

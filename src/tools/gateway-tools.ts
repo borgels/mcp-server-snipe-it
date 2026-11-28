@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
 import { writeAuditEvent } from '../snipeit/audit.js';
-import { READ_TOOL_ANNOTATIONS, WRITE_TOOL_ANNOTATIONS } from '../snipeit/capabilities.js';
+import { DELETE_TOOL_ANNOTATIONS, READ_TOOL_ANNOTATIONS, WRITE_TOOL_ANNOTATIONS } from '../snipeit/capabilities.js';
 import type { SnipeItClient } from '../snipeit/client.js';
 import { searchGatewayCapabilities } from '../snipeit/gateway-capabilities.js';
 import {
@@ -12,6 +12,10 @@ import {
   checkoutAsset,
   checkoutLicenseSeat,
   createAsset,
+  deleteAccessory,
+  deleteAsset,
+  deleteConsumable,
+  deleteLicense,
   GATEWAY_MAX_LIMIT,
   getActivityReport,
   getAsset,
@@ -33,8 +37,9 @@ import { currentOfferedTools } from '../snipeit/scope.js';
 /**
  * The tools of the embedded gateway (src/gateway.ts). They run as the API
  * key's own user under the host's policy, with narrow inputs: no generic
- * entity access, no raw paths, nothing that deletes. The MCP server's own
- * tools (src/tools/snipeit.ts) are unchanged.
+ * entity access, no raw paths. The MCP server's own
+ * tools (src/tools/snipeit.ts) are unchanged. The delete tools delete only
+ * what was never handed out, after reading it and its activity.
  *
  * Read tools get a view of the client that can only GET.
  */
@@ -42,7 +47,7 @@ function readOnly(client: SnipeItClient, tool: string): SnipeItClient {
   const refuse = async () => {
     throw new Error(`Read tool ${tool} attempted a change in Snipe-IT; refused.`);
   };
-  return Object.assign(Object.create(client) as SnipeItClient, { post: refuse, patch: refuse });
+  return Object.assign(Object.create(client) as SnipeItClient, { post: refuse, patch: refuse, delete: refuse });
 }
 
 const id = z.number().int().positive();
@@ -102,6 +107,8 @@ function auditTarget(input: unknown): unknown {
     assetTag: value.assetTag,
     serial: value.serial,
     licenseId: value.licenseId,
+    accessoryId: value.accessoryId,
+    consumableId: value.consumableId,
     seatId: value.seatId,
     userId: value.userId,
     targetType: value.targetType,
@@ -382,5 +389,29 @@ export function registerSnipeItGatewayTools(server: McpServer, client: SnipeItCl
       annotations: WRITE_TOOL_ANNOTATIONS,
     },
     async input => runGatewayTool('snipeit_checkin_license_seat', input, () => checkinLicenseSeat(client, input)),
+  );
+
+  server.registerTool(
+    'snipeit_delete_asset',
+    { title: 'Delete Snipe-IT asset that was never handed out', inputSchema: { assetId: id }, annotations: DELETE_TOOL_ANNOTATIONS },
+    async input => runGatewayTool('snipeit_delete_asset', input, () => deleteAsset(client, input)),
+  );
+
+  server.registerTool(
+    'snipeit_delete_license',
+    { title: 'Delete Snipe-IT license that was never handed out', inputSchema: { licenseId: id }, annotations: DELETE_TOOL_ANNOTATIONS },
+    async input => runGatewayTool('snipeit_delete_license', input, () => deleteLicense(client, input)),
+  );
+
+  server.registerTool(
+    'snipeit_delete_accessory',
+    { title: 'Delete Snipe-IT accessory that was never handed out', inputSchema: { accessoryId: id }, annotations: DELETE_TOOL_ANNOTATIONS },
+    async input => runGatewayTool('snipeit_delete_accessory', input, () => deleteAccessory(client, input)),
+  );
+
+  server.registerTool(
+    'snipeit_delete_consumable',
+    { title: 'Delete Snipe-IT consumable that was never handed out', inputSchema: { consumableId: id }, annotations: DELETE_TOOL_ANNOTATIONS },
+    async input => runGatewayTool('snipeit_delete_consumable', input, () => deleteConsumable(client, input)),
   );
 }

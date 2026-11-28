@@ -164,6 +164,11 @@ export class SnipeItClient {
     return this.request<T>('PATCH', path, undefined, body);
   }
 
+  /** A DELETE. Only the gateway's delete tools send one, each after reading the record and finding no history. */
+  async delete<T>(path: string): Promise<T> {
+    return this.request<T>('DELETE', path);
+  }
+
   buildUrl(path: string, query?: Record<string, QueryValue>): string {
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
     const url = new URL(`${this.baseUrl}${normalizedPath}`);
@@ -177,7 +182,7 @@ export class SnipeItClient {
   }
 
   private async request<T>(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     query?: Record<string, QueryValue>,
     body?: unknown,
@@ -259,7 +264,7 @@ export class SnipeItClient {
    * the cause of a network failure are never quoted.
    */
   private async embeddedRequest<T>(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     query?: Record<string, QueryValue>,
     body?: unknown,

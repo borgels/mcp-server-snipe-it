@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 (2026-11-29)
+
+- Four delete tools in the embedded gateway, annotated destructive
+  (`riskLevel: 'destructive'`), off unless the host enables writes. Each
+  reads the record first and deletes only what was never handed out; a check
+  that cannot be made deletes nothing:
+  - `delete_asset`: not checked out, never checked out, in or requested
+    (counters 0), never audited, no maintenance, and only creation and
+    changes in its activity as item and as target.
+  - `delete_license`: every seat free, only creation and changes in its
+    activity.
+  - `delete_accessory`: every unit in stock, no checkouts, only creation and
+    changes in its activity.
+  - `delete_consumable`: every unit left, only creation and changes in its
+    activity.
+- After a delete the record is read again, and the answer says what
+  happened: `deleted: true` (gone or marked deleted) or `"unknown"`.
+- `SnipeItClient.delete`; the read-only view refuses it.
+
 ## 0.7.1 (2026-11-21)
 
 - Licensor and copyright holder corrected to Borgels Services ApS in `LICENSE`,
