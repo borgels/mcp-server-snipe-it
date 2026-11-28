@@ -107,6 +107,10 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   audit_asset: { assetId: 7 },
   checkout_license_seat: { licenseId: 3, seatId: 17, targetId: 12 },
   checkin_license_seat: { licenseId: 3, seatId: 17 },
+  delete_asset: { assetId: 7 },
+  delete_license: { licenseId: 3 },
+  delete_accessory: { accessoryId: 5 },
+  delete_consumable: { consumableId: 6 },
 };
 
 /** Further inputs that reach every declared request. */
@@ -132,7 +136,60 @@ const WRITES = [
   'audit_asset',
   'checkout_license_seat',
   'checkin_license_seat',
+  'delete_asset',
+  'delete_license',
+  'delete_accessory',
+  'delete_consumable',
 ];
+
+/** Records that were never handed out, as Snipe-IT answers them, and the answers around a delete. */
+const NEVER_ASSET = {
+  id: 7,
+  name: 'Laptop 7',
+  assigned_to: null,
+  last_checkout: null,
+  last_audit_date: null,
+  checkout_counter: 0,
+  checkin_counter: 0,
+  requests_counter: 0,
+  deleted_at: null,
+};
+const NEVER_LICENSE = { id: 3, name: 'Office', seats: 5, free_seats_count: 5, deleted_at: null };
+const NEVER_ACCESSORY = { id: 5, name: 'Mus', qty: 10, remaining_qty: 10, checkouts_count: 0, deleted_at: null };
+const NEVER_CONSUMABLE = { id: 6, name: 'Toner', qty: 4, remaining: 4, deleted_at: null };
+const CREATED_ONLY = { total: 2, rows: [{ action_type: 'create new' }, { action_type: 'update' }] };
+const DELETED_AT = { datetime: '2026-11-29 10:00:00', formatted: '29.11.2026 10.00' };
+
+/**
+ * A Snipe-IT for the delete tools: the record never handed out (or `overrides` per path), activity of only creation
+ * and changes, no maintenance, a successful delete, and the record marked deleted when read again.
+ */
+function deletable(overrides: Record<string, unknown> = {}) {
+  const records: Record<string, Record<string, unknown>> = {
+    '/api/v1/hardware/7': NEVER_ASSET,
+    '/api/v1/licenses/3': NEVER_LICENSE,
+    '/api/v1/accessories/5': NEVER_ACCESSORY,
+    '/api/v1/consumables/6': NEVER_CONSUMABLE,
+  };
+  const deleted = new Set<string>();
+  return vi.fn<typeof fetch>(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const method = init?.method ?? 'GET';
+    if (Object.hasOwn(overrides, `${method} ${path}`)) {
+      const value = overrides[`${method} ${path}`];
+      return value instanceof Response ? value : jsonResponse(value);
+    }
+    if (path === '/api/v1/reports/activity') return jsonResponse(CREATED_ONLY);
+    if (path === '/api/v1/maintenances') return jsonResponse({ total: 0, rows: [] });
+    if (method === 'DELETE') {
+      deleted.add(path);
+      return jsonResponse({ status: 'success', messages: 'Deleted', payload: null });
+    }
+    const record = records[path];
+    if (!record) return jsonResponse(DATA);
+    return jsonResponse(deleted.has(path) ? { ...record, deleted_at: DELETED_AT } : record);
+  });
+}
 
 describe('Snipe-IT gateway surface', () => {
   it('uses test credentials the gateway admits', () => {
@@ -159,7 +216,7 @@ describe('Snipe-IT gateway surface', () => {
     expect(headersOf(fetchImpl.mock.calls[0]![1]).Authorization).toBe(`Bearer ${key}`);
   });
 
-  it('has the agreed tool set: reads enabled by default, writes not, nothing broad, no delete', () => {
+  it('has the agreed tool set: reads enabled by default, writes and deletes not, nothing broad', () => {
     expect(snipeItToolCatalog.map(tool => [tool.name, tool.riskLevel, tool.enabledByDefault, tool.broad])).toEqual([
       ['search_capabilities', 'read', true, false],
       ['check_connection', 'read', true, false],
@@ -181,11 +238,19 @@ describe('Snipe-IT gateway surface', () => {
       ['audit_asset', 'write', false, false],
       ['checkout_license_seat', 'write', false, false],
       ['checkin_license_seat', 'write', false, false],
+      ['delete_asset', 'destructive', false, false],
+      ['delete_license', 'destructive', false, false],
+      ['delete_accessory', 'destructive', false, false],
+      ['delete_consumable', 'destructive', false, false],
     ]);
     expect(Object.keys(MINIMAL_INPUT).sort()).toEqual(snipeItToolCatalog.map(tool => tool.name).sort());
     for (const tool of snipeItToolCatalog) {
       expect(tool.name.startsWith('snipeit_')).toBe(false);
-      expect(tool.upstream.every(operation => operation.method !== ('DELETE' as never))).toBe(true);
+      // A DELETE only on the delete tools, and only of the record itself.
+      for (const operation of tool.upstream.filter(op => op.method === 'DELETE')) {
+        expect(tool.riskLevel).toBe('destructive');
+        expect(operation.path).toMatch(/^\/api\/v1\/(hardware|licenses|accessories|consumables)\/\{\w+Id\}$/);
+      }
       expect(tool.upstream.every(operation => operation.method !== ('PUT' as never))).toBe(true);
     }
     // The MCP server's generic and enrollment tools are not in the gateway.
@@ -247,7 +312,7 @@ describe('Snipe-IT gateway upstream requests', () => {
   it('sends only the requests the catalog declares for each tool, and reaches each of them', async () => {
     const reached = new Set<string>();
     for (const [name, input] of [...Object.entries(MINIMAL_INPUT), ...MORE_INPUTS]) {
-      const fetchImpl = snipeit();
+      const fetchImpl = name.startsWith('delete_') ? deletable() : snipeit();
       const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool(name, input);
       expect(result.isError, `${name}: ${result.content[0]?.text}`).toBeUndefined();
       const declared = snipeItToolCatalog.find(tool => tool.name === name)!.upstream;
@@ -653,7 +718,8 @@ describe('Snipe-IT gateway input', () => {
       'connect',
       'status',
       'disconnect',
-      'delete_asset',
+      'delete_entity',
+      'delete_user',
       'snipeit_list_entities',
     ]) {
       const result = await g.callTool(name, {});
@@ -828,5 +894,129 @@ describe('Snipe-IT gateway tenants and call scopes', () => {
     gateway(snipeit());
     const { redactSecrets } = await import('../src/errors.js');
     expect(redactSecrets(`x ${TOKEN_A} y`)).toBe(`x ${TOKEN_A} y`);
+  });
+});
+
+describe('Snipe-IT gateway deletes', () => {
+  const calls = (fetchImpl: ReturnType<typeof deletable>) => fetchImpl.mock.calls.map(([url, init]) => requestOf(url, init));
+  const run = (fetchImpl: typeof fetch, name: string, input: GatewayJsonObject) =>
+    gateway(fetchImpl, { policy: { enableWrites: true } }).callTool(name, input);
+
+  it('delete an asset that was never handed out, after reading it, its maintenance and its activity, and say it is soft-deleted', async () => {
+    const fetchImpl = deletable();
+    const result = await run(fetchImpl, 'delete_asset', { assetId: 7 });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(result.structuredContent).toEqual({ deleted: true, assetId: 7, softDeleted: true });
+    expect(calls(fetchImpl)).toEqual([
+      'GET /api/v1/hardware/7',
+      'GET /api/v1/maintenances',
+      'GET /api/v1/reports/activity',
+      'GET /api/v1/reports/activity',
+      'DELETE /api/v1/hardware/7',
+      'GET /api/v1/hardware/7',
+    ]);
+    const activity = fetchImpl.mock.calls.filter(([url]) => String(url).includes('/reports/activity')).map(([url]) => new URL(String(url)).searchParams);
+    expect(Object.fromEntries(activity[0]!)).toMatchObject({ item_type: 'asset', item_id: '7', limit: '100' });
+    expect(Object.fromEntries(activity[1]!)).toMatchObject({ target_type: 'asset', target_id: '7' });
+  });
+
+  it('refuse an asset with history, or one that cannot be checked, and delete nothing', async () => {
+    const asset = (extra: Record<string, unknown>) => ({ 'GET /api/v1/hardware/7': { ...NEVER_ASSET, ...extra } });
+    const without = (field: string) => {
+      const { [field]: _left, ...rest } = NEVER_ASSET as Record<string, unknown>;
+      return { 'GET /api/v1/hardware/7': rest };
+    };
+    const cases: Array<Record<string, unknown>> = [
+      asset({ assigned_to: { id: 12, type: 'user' } }),
+      asset({ last_checkout: { datetime: '2026-01-01 10:00:00' } }),
+      asset({ last_audit_date: { datetime: '2026-01-01 10:00:00' } }),
+      asset({ checkout_counter: 1 }),
+      asset({ checkin_counter: 1 }),
+      asset({ requests_counter: 2 }),
+      asset({ deleted_at: DELETED_AT }),
+      asset({ id: 8 }),
+      without('assigned_to'),
+      without('last_checkout'),
+      without('last_audit_date'),
+      without('checkout_counter'),
+      without('deleted_at'),
+      { 'GET /api/v1/maintenances': { total: 1, rows: [{ id: 1 }] } },
+      { 'GET /api/v1/maintenances': { rows: [] } },
+      { 'GET /api/v1/reports/activity': { total: 1, rows: [{ action_type: 'checkout' }] } },
+      { 'GET /api/v1/reports/activity': { total: 1, rows: [{ action_type: 'audit' }] } },
+      // Another language than English: the words are not known, so nothing is deleted.
+      { 'GET /api/v1/reports/activity': { total: 1, rows: [{ action_type: 'opret ny' }] } },
+      { 'GET /api/v1/reports/activity': { total: 101, rows: [] } },
+      { 'GET /api/v1/reports/activity': { total: 2, rows: [{ action_type: 'create new' }] } },
+      { 'GET /api/v1/reports/activity': { total: 1, rows: [{}] } },
+      { 'GET /api/v1/reports/activity': { rows: [] } },
+    ];
+    for (const overrides of cases) {
+      const fetchImpl = deletable(overrides);
+      const result = await run(fetchImpl, 'delete_asset', { assetId: 7 });
+      expect(result.isError, JSON.stringify(overrides)).toBe(true);
+      expect(calls(fetchImpl).some(call => call.startsWith('DELETE'))).toBe(false);
+    }
+  });
+
+  it('delete a license, an accessory and a consumable never handed out, and refuse one in use or uncounted', async () => {
+    for (const [name, input, path] of [
+      ['delete_license', { licenseId: 3 }, '/api/v1/licenses/3'],
+      ['delete_accessory', { accessoryId: 5 }, '/api/v1/accessories/5'],
+      ['delete_consumable', { consumableId: 6 }, '/api/v1/consumables/6'],
+    ] as const) {
+      const fetchImpl = deletable();
+      const result = await run(fetchImpl, name, input);
+      expect(result.isError, `${name}: ${result.content[0]?.text}`).toBeUndefined();
+      expect((result.structuredContent as { deleted: unknown }).deleted).toBe(true);
+      expect(calls(fetchImpl)).toEqual([`GET ${path}`, 'GET /api/v1/reports/activity', `DELETE ${path}`, `GET ${path}`]);
+    }
+    const refused: Array<[string, GatewayJsonObject, Record<string, unknown>]> = [
+      ['delete_license', { licenseId: 3 }, { 'GET /api/v1/licenses/3': { ...NEVER_LICENSE, free_seats_count: 4 } }],
+      ['delete_license', { licenseId: 3 }, { 'GET /api/v1/licenses/3': { id: 3, seats: 5, deleted_at: null } }],
+      ['delete_license', { licenseId: 3 }, { 'GET /api/v1/reports/activity': { total: 1, rows: [{ action_type: 'checkout' }] } }],
+      ['delete_accessory', { accessoryId: 5 }, { 'GET /api/v1/accessories/5': { ...NEVER_ACCESSORY, remaining_qty: 9 } }],
+      ['delete_accessory', { accessoryId: 5 }, { 'GET /api/v1/accessories/5': { ...NEVER_ACCESSORY, checkouts_count: 1 } }],
+      ['delete_accessory', { accessoryId: 5 }, { 'GET /api/v1/accessories/5': { id: 5, qty: 10, remaining_qty: 10, deleted_at: null } }],
+      ['delete_accessory', { accessoryId: 5 }, { 'GET /api/v1/accessories/5': { ...NEVER_ACCESSORY, deleted_at: DELETED_AT } }],
+      ['delete_consumable', { consumableId: 6 }, { 'GET /api/v1/consumables/6': { ...NEVER_CONSUMABLE, remaining: 3 } }],
+      ['delete_consumable', { consumableId: 6 }, { 'GET /api/v1/reports/activity': { total: 1, rows: [{ action_type: 'checkout' }] } }],
+    ];
+    for (const [name, input, overrides] of refused) {
+      const fetchImpl = deletable(overrides);
+      expect((await run(fetchImpl, name, input)).isError, `${name} ${JSON.stringify(overrides)}`).toBe(true);
+      expect(calls(fetchImpl).some(call => call.startsWith('DELETE'))).toBe(false);
+    }
+  });
+
+  it('say what happened: gone or marked deleted is deleted, still there is unknown, and a refused delete is an error', async () => {
+    /** A Snipe-IT that answers the record until the delete, and `after` once it is sent. */
+    const answering = (after: () => Response) => {
+      let sent = false;
+      return vi.fn<typeof fetch>(async (url, init) => {
+        if ((init?.method ?? 'GET') === 'DELETE') {
+          sent = true;
+          return jsonResponse({ status: 'success', messages: 'Deleted', payload: null });
+        }
+        if (String(url).includes('/reports/activity')) return jsonResponse(CREATED_ONLY);
+        return sent ? after() : jsonResponse(NEVER_LICENSE);
+      });
+    };
+    // Snipe-IT's own not-found answer (HTTP 200 with status error), and HTTP 404.
+    const notFound = answering(() => jsonResponse({ status: 'error', messages: 'License not found', payload: null }));
+    expect((await run(notFound, 'delete_license', { licenseId: 3 })).structuredContent).toEqual({ deleted: true, licenseId: 3 });
+    const http404 = answering(() => new Response('', { status: 404 }));
+    expect((await run(http404, 'delete_license', { licenseId: 3 })).structuredContent).toEqual({ deleted: true, licenseId: 3 });
+
+    const stillThere = vi.fn<typeof fetch>(async (url, init) => {
+      if ((init?.method ?? 'GET') === 'DELETE') return jsonResponse({ status: 'success', payload: null });
+      if (String(url).includes('/reports/activity')) return jsonResponse(CREATED_ONLY);
+      return jsonResponse(NEVER_LICENSE);
+    });
+    const unknown = await run(stillThere, 'delete_license', { licenseId: 3 });
+    expect((unknown.structuredContent as { deleted: unknown }).deleted).toBe('unknown');
+
+    const refusedBySnipeIt = deletable({ 'DELETE /api/v1/licenses/3': { status: 'error', messages: 'has seats', payload: null } });
+    expect((await run(refusedBySnipeIt, 'delete_license', { licenseId: 3 })).isError).toBe(true);
   });
 });

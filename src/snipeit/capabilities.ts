@@ -44,6 +44,18 @@ export const WRITE_TOOL_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
+/**
+ * The gateway's delete tools: an asset, a license, an accessory or a
+ * consumable that was never handed out. Each reads the record and its
+ * activity first and refuses one with history. Snipe-IT soft-deletes them.
+ */
+export const DELETE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
 const PAGINATION_NOTE = 'Lists return {total, rows}; page with limit/offset until offset >= total (server caps limit at 500).';
 
 /**

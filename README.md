@@ -12,7 +12,7 @@ This is an independent, unofficial project. It is not developed, endorsed or sup
 
 **Per-user auth (opt-in via `SNIPEIT_PER_USER_AUTH=true`):** `snipeit_connect`, `snipeit_status`, `snipeit_disconnect` — see [Authentication](#authentication).
 
-**Deliberately absent:** delete tools (no API restore for most entities), settings/backup endpoints, LDAP sync, import processing.
+**Deliberately absent from the MCP server's own tools:** delete tools (no API restore for most entities), settings/backup endpoints, LDAP sync, import processing. The embedded gateway has four narrow delete tools for records that were never handed out (see [Embedding](#embedding-gateway)).
 
 ## Filtering
 
@@ -246,14 +246,41 @@ The module exports:
 | `audit_asset` | write | off | `POST /api/v1/hardware/{assetId}/audit` |
 | `checkout_license_seat` | write | off | `GET /api/v1/licenses/{licenseId}/seats/{seatId}`, `PATCH /api/v1/licenses/{licenseId}/seats/{seatId}` (only a free seat) |
 | `checkin_license_seat` | write | off | `PATCH /api/v1/licenses/{licenseId}/seats/{seatId}` |
+| `delete_asset` | destructive | off | `GET /api/v1/hardware/{assetId}`, `GET /api/v1/maintenances`, `GET /api/v1/reports/activity`, `DELETE /api/v1/hardware/{assetId}` |
+| `delete_license` | destructive | off | `GET /api/v1/licenses/{licenseId}`, `GET /api/v1/reports/activity`, `DELETE /api/v1/licenses/{licenseId}` |
+| `delete_accessory` | destructive | off | `GET /api/v1/accessories/{accessoryId}`, `GET /api/v1/reports/activity`, `DELETE /api/v1/accessories/{accessoryId}` |
+| `delete_consumable` | destructive | off | `GET /api/v1/consumables/{consumableId}`, `GET /api/v1/reports/activity`, `DELETE /api/v1/consumables/{consumableId}` |
 
 The tools are narrow on purpose: there is no generic entity list, get, create
-or update in the gateway, no free-form payload and no raw path, and nothing
-deletes. `update_asset` changes only name, status label, location, default
+or update in the gateway, no free-form payload and no raw path. The four
+delete tools delete only what was never handed out (below). `update_asset` changes only name, status label, location, default
 location, notes, order number, purchase date and warranty months. Read tools
 get a client that can only `GET`. The MCP server's own tools
 (`snipeit_list_entities`, `snipeit_create_entity`, `snipeit_checkout`, ...)
 are unchanged.
+
+**Deletes.** Each delete tool reads the record first and refuses one with
+history; a check that cannot be made (a field left out, a list without its
+total) deletes nothing:
+
+- `delete_asset`: `assigned_to`, `last_checkout` and `last_audit_date` given
+  as null, `checkout_counter`, `checkin_counter` and `requests_counter` given
+  as 0, no maintenance, and in the activity of the asset (as the item, and as
+  the target of something else) only `create new` and `update`.
+- `delete_license`: every seat free (`free_seats_count` equals `seats`) and
+  only `create new` and `update` in its activity.
+- `delete_accessory`: every unit in stock (`remaining_qty` equals `qty`),
+  `checkouts_count` 0, and only `create new` and `update` in its activity.
+- `delete_consumable`: every unit left (`remaining` equals `qty`) and only
+  `create new` and `update` in its activity.
+
+The activity's action types are compared as the API writes them in English
+(Snipe-IT's default language): an instance in another language gives other
+words, and then nothing is deleted. At most 100 activity entries are read; a
+record with more is refused. Snipe-IT soft-deletes the record. It is read
+again afterwards: `deleted: true` when it is gone (HTTP 404, or Snipe-IT's own
+not-found answer) or marked deleted (`deleted_at` set, then `softDeleted`),
+otherwise `deleted: "unknown"` with a note to look it up.
 
 **What an answer holds.** Every answer is projected onto an allowlist of
 fields per kind of record; a field not on the list is never passed on. A

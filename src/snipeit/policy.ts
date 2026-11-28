@@ -114,6 +114,10 @@ export const GATEWAY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'snipeit_audit_asset',
   'snipeit_checkout_license_seat',
   'snipeit_checkin_license_seat',
+  'snipeit_delete_asset',
+  'snipeit_delete_license',
+  'snipeit_delete_accessory',
+  'snipeit_delete_consumable',
 ]);
 
 /**

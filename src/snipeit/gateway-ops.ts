@@ -606,3 +606,147 @@ export async function checkinLicenseSeat(
     SEAT_WRITE,
   );
 }
+
+// --- deletes ------------------------------------------------------------------------------------------------------
+//
+// Each delete reads the record and its activity first and deletes only what was never handed out: a check that cannot
+// be made deletes nothing (a field that is left out is not a no). Snipe-IT soft-deletes: the record is kept, marked
+// deleted. The record is read again afterwards, and the answer says what happened.
+
+/** The check before a delete could not be made: nothing was deleted. Our own text. */
+export const DELETE_NOT_CHECKED = 'Snipe-IT did not give what is needed to check it, so nothing was deleted.';
+
+/**
+ * Activity that is no history: the record was created and its fields changed. Compared with the action type as
+ * Snipe-IT's API writes it in English (its default language); an instance in another language gives other words,
+ * and then nothing is deleted.
+ */
+const NO_HISTORY_ACTIONS: ReadonlySet<string> = new Set(['create new', 'update']);
+
+/** Activity rows read per check: one page, and a record with more activity is refused. */
+const ACTIVITY_CHECKED = 100;
+
+function refusedWithHistory(what: string): Error {
+  return new Error(`Refused: the ${what} has history in Snipe-IT (it has been handed out, checked in, audited or the like), so it is not deleted. Nothing was deleted.`);
+}
+
+/** A whole number given in the answer, or the check fails. */
+function count(record: Json, field: string): number {
+  const value = record[field];
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error(DELETE_NOT_CHECKED);
+  return value;
+}
+
+/** A field given in the answer as null, or the check fails; a value means history. */
+function nullField(record: Json, field: string, what: string): void {
+  if (!Object.hasOwn(record, field)) throw new Error(DELETE_NOT_CHECKED);
+  if (record[field] !== null) throw refusedWithHistory(what);
+}
+
+/**
+ * The record itself, with the id asked for and not already deleted. An asset must give deleted_at (Snipe-IT shows a
+ * deleted asset); for the other kinds Snipe-IT shows no deleted record, so a missing deleted_at is not needed.
+ */
+async function readRecord(client: SnipeItClient, path: string, recordId: number, deletedAtGiven = false): Promise<Json> {
+  const record = asObject(await client.get(path));
+  if (!record || record.id !== recordId) throw new Error(DELETE_NOT_CHECKED);
+  if (deletedAtGiven && !Object.hasOwn(record, 'deleted_at')) throw new Error(DELETE_NOT_CHECKED);
+  if (record.deleted_at !== null && record.deleted_at !== undefined) {
+    throw new Error('Refused: it is already deleted in Snipe-IT. Nothing was deleted.');
+  }
+  return record;
+}
+
+/** Every activity row of the filter, read in full: only creation and changes of fields, or the record is refused. */
+async function onlyCreatedOrChanged(client: SnipeItClient, query: Record<string, QueryValue>, what: string): Promise<void> {
+  const answer = asObject(await client.get('/reports/activity', { ...query, limit: ACTIVITY_CHECKED, offset: 0 }));
+  const rows = answer?.rows;
+  const total = answer?.total;
+  if (!Array.isArray(rows) || typeof total !== 'number' || rows.length !== total) throw new Error(DELETE_NOT_CHECKED);
+  if (total > ACTIVITY_CHECKED) throw refusedWithHistory(what);
+  for (const row of rows) {
+    const action = asObject(row)?.action_type;
+    if (typeof action !== 'string') throw new Error(DELETE_NOT_CHECKED);
+    if (!NO_HISTORY_ACTIONS.has(action.trim().toLowerCase())) throw refusedWithHistory(what);
+  }
+}
+
+/** The outcome of a delete is not known; our own fixed note. */
+export const DELETE_OUTCOME_UNKNOWN =
+  'Snipe-IT answered the delete, but reading the record again did not show it deleted. Look it up before trying again.';
+
+/**
+ * Send the delete, then read the record again. Snipe-IT's answer to the delete must be a success (an error answer
+ * means nothing was deleted, and is thrown). Afterwards the record must be gone (HTTP 404, or Snipe-IT's own
+ * not-found answer) or marked deleted (`deleted_at` set); otherwise the outcome is unknown.
+ */
+async function deleteAndConfirm(client: SnipeItClient, path: string, recordId: number, record: string): Promise<Json> {
+  const answer = asObject(await client.delete(path));
+  if (answer?.status !== 'success') throw new Error(DELETE_NOT_CHECKED.replace('to check it', 'to confirm the delete'));
+  let after: Json | undefined;
+  try {
+    after = asObject(await client.get(path));
+  } catch (error) {
+    const status = (error as { status?: unknown }).status;
+    // Gone: HTTP 404, or Snipe-IT's own not-found answer (HTTP 200 with status error).
+    if (status === 404 || (error instanceof Error && error.name === 'SnipeItAnswerError' && status === 200)) {
+      return { deleted: true, [`${record}Id`]: recordId };
+    }
+    return { deleted: 'unknown', [`${record}Id`]: recordId, note: DELETE_OUTCOME_UNKNOWN };
+  }
+  if (after && after.id === recordId && after.deleted_at !== null && after.deleted_at !== undefined) {
+    return { deleted: true, [`${record}Id`]: recordId, softDeleted: true };
+  }
+  return { deleted: 'unknown', [`${record}Id`]: recordId, note: DELETE_OUTCOME_UNKNOWN };
+}
+
+/**
+ * Delete an asset that was never handed out: not checked out now, never checked out or in, never requested or
+ * audited (the counters and dates on the asset), no maintenance, and in its activity, as the item or as the target of
+ * something else, only creation and changes of fields.
+ */
+export async function deleteAsset(client: SnipeItClient, input: { assetId: number }): Promise<unknown> {
+  const path = `/hardware/${input.assetId}`;
+  const asset = await readRecord(client, path, input.assetId, true);
+  nullField(asset, 'assigned_to', 'asset');
+  nullField(asset, 'last_checkout', 'asset');
+  nullField(asset, 'last_audit_date', 'asset');
+  for (const field of ['checkout_counter', 'checkin_counter', 'requests_counter']) {
+    if (count(asset, field) > 0) throw refusedWithHistory('asset');
+  }
+  const maintenances = asObject(await client.get('/maintenances', { asset_id: input.assetId, limit: 1, offset: 0 }));
+  if (!maintenances || typeof maintenances.total !== 'number' || !Array.isArray(maintenances.rows)) throw new Error(DELETE_NOT_CHECKED);
+  if (maintenances.total > 0 || maintenances.rows.length > 0) throw refusedWithHistory('asset');
+  await onlyCreatedOrChanged(client, { item_type: 'asset', item_id: input.assetId }, 'asset');
+  await onlyCreatedOrChanged(client, { target_type: 'asset', target_id: input.assetId }, 'asset');
+  return deleteAndConfirm(client, path, input.assetId, 'asset');
+}
+
+/** Delete a license whose seats are all free and whose activity is only creation and changes of fields. */
+export async function deleteLicense(client: SnipeItClient, input: { licenseId: number }): Promise<unknown> {
+  const path = `/licenses/${input.licenseId}`;
+  const license = await readRecord(client, path, input.licenseId);
+  if (count(license, 'free_seats_count') !== count(license, 'seats')) throw refusedWithHistory('license');
+  await onlyCreatedOrChanged(client, { item_type: 'license', item_id: input.licenseId }, 'license');
+  return deleteAndConfirm(client, path, input.licenseId, 'license');
+}
+
+/** Delete an accessory with every unit in stock, no checkouts, and only creation and changes in its activity. */
+export async function deleteAccessory(client: SnipeItClient, input: { accessoryId: number }): Promise<unknown> {
+  const path = `/accessories/${input.accessoryId}`;
+  const accessory = await readRecord(client, path, input.accessoryId);
+  if (count(accessory, 'remaining_qty') !== count(accessory, 'qty') || count(accessory, 'checkouts_count') > 0) {
+    throw refusedWithHistory('accessory');
+  }
+  await onlyCreatedOrChanged(client, { item_type: 'accessory', item_id: input.accessoryId }, 'accessory');
+  return deleteAndConfirm(client, path, input.accessoryId, 'accessory');
+}
+
+/** Delete a consumable with every unit left and only creation and changes in its activity. */
+export async function deleteConsumable(client: SnipeItClient, input: { consumableId: number }): Promise<unknown> {
+  const path = `/consumables/${input.consumableId}`;
+  const consumable = await readRecord(client, path, input.consumableId);
+  if (count(consumable, 'remaining') !== count(consumable, 'qty')) throw refusedWithHistory('consumable');
+  await onlyCreatedOrChanged(client, { item_type: 'consumable', item_id: input.consumableId }, 'consumable');
+  return deleteAndConfirm(client, path, input.consumableId, 'consumable');
+}
