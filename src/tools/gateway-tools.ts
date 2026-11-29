@@ -12,6 +12,7 @@ import {
   checkoutAsset,
   checkoutLicenseSeat,
   createAsset,
+  createPerson,
   deleteAccessory,
   deleteAsset,
   deleteConsumable,
@@ -30,6 +31,7 @@ import {
   listUsers,
   REFERENCE_KINDS,
   updateAsset,
+  updatePerson,
 } from '../snipeit/gateway-ops.js';
 import { checkToolPolicy } from '../snipeit/policy.js';
 import { currentOfferedTools } from '../snipeit/scope.js';
@@ -39,7 +41,9 @@ import { currentOfferedTools } from '../snipeit/scope.js';
  * key's own user under the host's policy, with narrow inputs: no generic
  * entity access, no raw paths. The MCP server's own
  * tools (src/tools/snipeit.ts) are unchanged. The delete tools delete only
- * what was never handed out, after reading it and its activity.
+ * what was never handed out, after reading it and its activity. The person
+ * tools never set login, passwords, permissions, groups or two-factor
+ * settings, and change only a person who cannot log in.
  *
  * Read tools get a view of the client that can only GET.
  */
@@ -77,6 +81,23 @@ const assetFieldsShape = {
   orderNumber: text(100).optional(),
   purchaseDate: date.optional(),
   warrantyMonths: z.number().int().min(0).max(1200).optional(),
+};
+
+/** The fields of a person (a user who is handed equipment). Nothing about login, permissions or groups. */
+const personShape = {
+  firstName: text(191),
+  username: text(191).describe('Unique user name in Snipe-IT. The person cannot log in with it.'),
+};
+const personOptional = {
+  lastName: text(191).optional(),
+  email: z.string().trim().max(191).pipe(z.email()).optional(),
+  employeeNumber: text(191).optional(),
+  jobTitle: text(191).optional(),
+  phone: text(191).optional(),
+  departmentId: id.optional().describe('Department id (list_reference_data kind=departments).'),
+  locationId: id.optional().describe('Location id (list_locations).'),
+  companyId: id.optional(),
+  notes: z.string().trim().max(10_000).optional(),
 };
 
 /** Runs a gateway tool: the host's policy first, then the audit's start record, the call, and its finish or error. */
@@ -389,6 +410,31 @@ export function registerSnipeItGatewayTools(server: McpServer, client: SnipeItCl
       annotations: WRITE_TOOL_ANNOTATIONS,
     },
     async input => runGatewayTool('snipeit_checkin_license_seat', input, () => checkinLicenseSeat(client, input)),
+  );
+
+  server.registerTool(
+    'snipeit_create_user',
+    {
+      title: 'Create Snipe-IT person',
+      inputSchema: { firstName: personShape.firstName, username: personShape.username, ...personOptional },
+      annotations: WRITE_TOOL_ANNOTATIONS,
+    },
+    async input => runGatewayTool('snipeit_create_user', input, () => createPerson(client, input)),
+  );
+
+  server.registerTool(
+    'snipeit_update_user',
+    {
+      title: 'Update Snipe-IT person',
+      inputSchema: {
+        userId: id,
+        firstName: personShape.firstName.optional(),
+        username: personShape.username.optional(),
+        ...personOptional,
+      },
+      annotations: WRITE_TOOL_ANNOTATIONS,
+    },
+    async input => runGatewayTool('snipeit_update_user', input, () => updatePerson(client, input)),
   );
 
   server.registerTool(

@@ -16,7 +16,8 @@ import {
 } from '../src/gateway.js';
 import { admitsKey } from '../src/key-admission.js';
 import { callerPseudonym } from '../src/snipeit/audit.js';
-import { SNIPEIT_REFUSED } from '../src/snipeit/client.js';
+import { EMBEDDED_WRITE_REFUSED, SnipeItClient, SNIPEIT_REFUSED } from '../src/snipeit/client.js';
+import { SecretRedactor } from '../src/upstream-http.js';
 
 const TOKEN_A = 'qqqqwwwwzzzzxxxx1';
 const TOKEN_B = 'jjjjkkkkvvvvyyyy2';
@@ -107,6 +108,8 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   audit_asset: { assetId: 7 },
   checkout_license_seat: { licenseId: 3, seatId: 17, targetId: 12 },
   checkin_license_seat: { licenseId: 3, seatId: 17 },
+  create_user: { firstName: 'Mette', username: 'mje' },
+  update_user: { userId: 12, jobTitle: 'Projektleder' },
   delete_asset: { assetId: 7 },
   delete_license: { licenseId: 3 },
   delete_accessory: { accessoryId: 5 },
@@ -136,6 +139,8 @@ const WRITES = [
   'audit_asset',
   'checkout_license_seat',
   'checkin_license_seat',
+  'create_user',
+  'update_user',
   'delete_asset',
   'delete_license',
   'delete_accessory',
@@ -191,6 +196,61 @@ function deletable(overrides: Record<string, unknown> = {}) {
   });
 }
 
+/** A person who is handed equipment, as Snipe-IT's user transformer answers: cannot log in, no permissions or groups. */
+const PERSON_RECORD = {
+  id: 12,
+  name: 'Mette Jensen',
+  first_name: 'Mette',
+  last_name: 'Jensen',
+  username: 'mje',
+  email: 'mje@example.com',
+  employee_num: 'E-104',
+  jobtitle: 'Montør',
+  phone: '+45 11 22 33 44',
+  department: { id: 2, name: 'Service', tag_color: null },
+  location: { id: 5, name: 'Lager', tag_color: null },
+  company: null,
+  notes: null,
+  role: null,
+  permissions: [],
+  groups: null,
+  activated: false,
+  ldap_import: false,
+  two_factor_enrolled: false,
+  address: 'Hovedgaden 1',
+  deleted_at: null,
+};
+
+/**
+ * A Snipe-IT for the person tools: the person (or `overrides` per method and path), a create that answers id 12, and
+ * a PATCH whose fields the person then holds (`department_id` as the department, and so on).
+ */
+function people(overrides: Record<string, unknown> = {}, person: Record<string, unknown> = PERSON_RECORD) {
+  let current: Record<string, unknown> = { ...person };
+  return vi.fn<typeof fetch>(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const method = init?.method ?? 'GET';
+    if (Object.hasOwn(overrides, `${method} ${path}`)) {
+      const value = overrides[`${method} ${path}`];
+      return value instanceof Response ? value : jsonResponse(value);
+    }
+    if (method === 'POST' && path === '/api/v1/users') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      current = { ...current, first_name: body.first_name, username: body.username, activated: body.activated === true };
+      return jsonResponse({ status: 'success', messages: 'Created', payload: { id: 12, username: body.username } });
+    }
+    if (method === 'PATCH' && path === '/api/v1/users/12') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      for (const [field, value] of Object.entries(body)) {
+        current[field.endsWith('_id') ? field.slice(0, -3) : field] = field.endsWith('_id') ? { id: value, name: `#${String(value)}` } : value;
+      }
+      return jsonResponse({ status: 'success', messages: 'Updated', payload: { id: 12 } });
+    }
+    if (path === '/api/v1/users/12') return jsonResponse(current);
+    return jsonResponse(DATA);
+  });
+}
+
 describe('Snipe-IT gateway surface', () => {
   it('uses test credentials the gateway admits', () => {
     expect(admitsKey(TOKEN_A)).toBe(true);
@@ -238,6 +298,8 @@ describe('Snipe-IT gateway surface', () => {
       ['audit_asset', 'write', false, false],
       ['checkout_license_seat', 'write', false, false],
       ['checkin_license_seat', 'write', false, false],
+      ['create_user', 'write', false, false],
+      ['update_user', 'write', false, false],
       ['delete_asset', 'destructive', false, false],
       ['delete_license', 'destructive', false, false],
       ['delete_accessory', 'destructive', false, false],
@@ -299,6 +361,14 @@ describe('Snipe-IT gateway surface', () => {
     expect(fields.checkout_asset).toEqual(['assetId', 'targetType', 'targetId', 'expectedCheckin', 'statusId', 'note']);
     expect(fields.checkout_license_seat).toEqual(['licenseId', 'seatId', 'targetType', 'targetId', 'note']);
     expect(fields.list_reference_data).toEqual(['kind', 'search', 'limit', 'offset']);
+    const personFields = ['lastName', 'email', 'employeeNumber', 'jobTitle', 'phone', 'departmentId', 'locationId', 'companyId', 'notes'];
+    expect(fields.create_user).toEqual(['firstName', 'username', ...personFields]);
+    expect(fields.update_user).toEqual(['userId', 'firstName', 'username', ...personFields]);
+    for (const name of ['create_user', 'update_user']) {
+      for (const forbidden of ['password', 'activated', 'permissions', 'groups', 'managerId', 'ldapImport', 'twoFactorOptin']) {
+        expect(fields[name]).not.toContain(forbidden);
+      }
+    }
     for (const tool of snipeItToolCatalog) {
       expect(fields[tool.name]).not.toContain('payload');
       expect(fields[tool.name]).not.toContain('patch');
@@ -312,7 +382,7 @@ describe('Snipe-IT gateway upstream requests', () => {
   it('sends only the requests the catalog declares for each tool, and reaches each of them', async () => {
     const reached = new Set<string>();
     for (const [name, input] of [...Object.entries(MINIMAL_INPUT), ...MORE_INPUTS]) {
-      const fetchImpl = name.startsWith('delete_') ? deletable() : snipeit();
+      const fetchImpl = name.startsWith('delete_') ? deletable() : name.endsWith('e_user') ? people() : snipeit();
       const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool(name, input);
       expect(result.isError, `${name}: ${result.content[0]?.text}`).toBeUndefined();
       const declared = snipeItToolCatalog.find(tool => tool.name === name)!.upstream;
@@ -1018,5 +1088,280 @@ describe('Snipe-IT gateway deletes', () => {
 
     const refusedBySnipeIt = deletable({ 'DELETE /api/v1/licenses/3': { status: 'error', messages: 'has seats', payload: null } });
     expect((await run(refusedBySnipeIt, 'delete_license', { licenseId: 3 })).isError).toBe(true);
+  });
+});
+
+describe('Snipe-IT gateway people', () => {
+  const calls = (fetchImpl: ReturnType<typeof people>) => fetchImpl.mock.calls.map(([url, init]) => requestOf(url, init));
+  const bodies = (fetchImpl: ReturnType<typeof people>) =>
+    fetchImpl.mock.calls
+      .filter(([, init]) => (init?.method ?? 'GET') !== 'GET')
+      .map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>);
+  const run = (fetchImpl: typeof fetch, name: string, input: GatewayJsonObject) =>
+    gateway(fetchImpl, { policy: { enableWrites: true } }).callTool(name, input);
+  /** Fields that would give login, permissions, groups or admin, or a manager: never sent. */
+  const FORBIDDEN = [
+    'permissions',
+    'groups',
+    'manager_id',
+    'ldap_import',
+    'two_factor_optin',
+    'two_factor_enrolled',
+    'two_factor_secret',
+    'activation_code',
+    'company_ids',
+    'remote',
+    'vip',
+    'autoassign_licenses',
+    'send_welcome',
+  ];
+
+  it('create a person unable to log in, sending only the allowlisted fields and an unknown password, and read it back', async () => {
+    const fetchImpl = people();
+    const result = await run(fetchImpl, 'create_user', {
+      firstName: 'Mette',
+      lastName: 'Jensen',
+      username: 'mje',
+      email: 'mje@example.com',
+      employeeNumber: 'E-104',
+      jobTitle: 'Montør',
+      phone: '+45 11 22 33 44',
+      departmentId: 2,
+      locationId: 5,
+      companyId: 1,
+      notes: 'Ny i service.',
+    });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(calls(fetchImpl)).toEqual(['POST /api/v1/users', 'GET /api/v1/users/12']);
+    const [body] = bodies(fetchImpl);
+    const { password, password_confirmation: confirmation, ...rest } = body!;
+    expect(rest).toEqual({
+      first_name: 'Mette',
+      last_name: 'Jensen',
+      username: 'mje',
+      email: 'mje@example.com',
+      employee_num: 'E-104',
+      jobtitle: 'Montør',
+      phone: '+45 11 22 33 44',
+      department_id: 2,
+      location_id: 5,
+      company_id: 1,
+      notes: 'Ny i service.',
+      activated: false,
+    });
+    // A password nobody knows: long, random per call, with every kind of character, and never in the answer.
+    expect(typeof password).toBe('string');
+    expect(confirmation).toBe(password);
+    expect(String(password).length).toBeGreaterThanOrEqual(40);
+    expect(String(password)).toMatch(/[A-Z]/);
+    expect(String(password)).toMatch(/[a-z]/);
+    expect(String(password)).toMatch(/\d/);
+    expect(String(password)).toMatch(/[^A-Za-z0-9]/);
+    expect(JSON.stringify(result)).not.toContain(String(password));
+    const again = people();
+    await run(again, 'create_user', { firstName: 'Mette', username: 'mje' });
+    expect(bodies(again)[0]!.password).not.toBe(password);
+
+    const data = result.structuredContent as { created: boolean; userId: number; user: Record<string, unknown> };
+    expect(data.created).toBe(true);
+    expect(data.userId).toBe(12);
+    expect(data.user).toMatchObject({ id: 12, username: 'mje', activated: false, department: { id: 2, name: 'Service' } });
+    // Only the person fields: never permissions, groups, address or two-factor state.
+    for (const field of ['permissions', 'groups', 'address', 'two_factor_enrolled', 'ldap_import', 'role']) {
+      expect(data.user).not.toHaveProperty(field);
+    }
+  });
+
+  it('never sends a field outside the allowlist: unknown and forbidden input is refused before anything is sent', async () => {
+    const fetchImpl = people();
+    const g = gateway(fetchImpl, { policy: { enableWrites: true } });
+    const smuggled: Array<[string, GatewayJsonObject]> = [
+      ['create_user', { firstName: 'Mette' }],
+      ['create_user', { username: 'mje' }],
+      ['create_user', { firstName: 'Mette', username: 'mje', email: 'not-an-email' }],
+      ['update_user', { jobTitle: 'Montør' }],
+      ['update_user', { userId: 12, departmentId: 'IT' }],
+    ];
+    for (const field of ['password', 'activated', 'permissions', 'groups', 'managerId', 'manager_id', 'ldap_import', 'two_factor_optin', 'superuser', 'company_ids']) {
+      const value = field === 'activated' ? true : field === 'permissions' ? { superuser: '1' } : field === 'groups' ? [1] : 'x';
+      smuggled.push(['create_user', { firstName: 'Mette', username: 'mje', [field]: value }]);
+      smuggled.push(['update_user', { userId: 12, jobTitle: 'Montør', [field]: value }]);
+    }
+    for (const [name, input] of smuggled) {
+      const result = await g.callTool(name, input);
+      expect(result.isError, `${name} ${JSON.stringify(input)}`).toBe(true);
+      expect(result.content[0]!.text).toMatch(new RegExp(`^Invalid input for ${name}:`));
+    }
+    const empty = await g.callTool('update_user', { userId: 12 });
+    expect(empty.content[0]!.text).toBe('Give at least one field to change.');
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    // And what is sent, by both tools, holds none of the forbidden fields.
+    const sent = people();
+    await run(sent, 'create_user', MINIMAL_INPUT.create_user!);
+    await run(sent, 'update_user', { userId: 12, firstName: 'Mette', username: 'mje2', email: 'm@example.com', locationId: 6 });
+    expect(bodies(sent)).toHaveLength(2);
+    for (const body of bodies(sent)) {
+      for (const field of FORBIDDEN) expect(body, field).not.toHaveProperty(field);
+    }
+    expect(bodies(sent)[1]).toEqual({ first_name: 'Mette', username: 'mje2', email: 'm@example.com', location_id: 6 });
+  });
+
+  it('update a person who cannot log in: read first, PATCH only the fields given, return the old values and what Snipe-IT holds', async () => {
+    const fetchImpl = people();
+    const result = await run(fetchImpl, 'update_user', { userId: 12, jobTitle: 'Projektleder', departmentId: 3 });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(calls(fetchImpl)).toEqual(['GET /api/v1/users/12', 'PATCH /api/v1/users/12', 'GET /api/v1/users/12']);
+    expect(bodies(fetchImpl)).toEqual([{ jobtitle: 'Projektleder', department_id: 3 }]);
+    expect(result.structuredContent).toMatchObject({
+      updated: true,
+      userId: 12,
+      before: { jobtitle: 'Montør', department_id: 2 },
+      after: { jobtitle: 'Projektleder', department_id: 3 },
+      user: { id: 12, jobtitle: 'Projektleder', department: { id: 3 }, activated: false },
+    });
+    // A field that was empty is given as null in before.
+    const fromNothing = await run(people(), 'update_user', { userId: 12, companyId: 1, notes: 'Hjemmearbejde.' });
+    expect((fromNothing.structuredContent as { before: unknown }).before).toEqual({ company_id: null, notes: null });
+  });
+
+  it('refuse a person who can log in or holds permissions, a role or groups, or one that cannot be checked, and change nothing', async () => {
+    const without = (field: string) => {
+      const { [field]: _left, ...rest } = PERSON_RECORD as Record<string, unknown>;
+      return rest;
+    };
+    const cases: Array<Record<string, unknown>> = [
+      { ...PERSON_RECORD, activated: true },
+      { ...PERSON_RECORD, permissions: { superuser: '1' } },
+      { ...PERSON_RECORD, permissions: { admin: 1 } },
+      { ...PERSON_RECORD, permissions: { 'assets.view': true } },
+      { ...PERSON_RECORD, permissions: ['superuser'] },
+      { ...PERSON_RECORD, permissions: '{"superuser":"1"}' },
+      { ...PERSON_RECORD, permissions: 'not json' },
+      { ...PERSON_RECORD, role: 'admin' },
+      { ...PERSON_RECORD, role: 'superadmin' },
+      { ...PERSON_RECORD, groups: { total: 1, rows: [{ id: 1, name: 'IT' }] } },
+      { ...PERSON_RECORD, groups: [{ id: 1 }] },
+      { ...PERSON_RECORD, groups: 'IT' },
+      { ...PERSON_RECORD, deleted_at: DELETED_AT },
+      { ...PERSON_RECORD, id: 13 },
+      { ...PERSON_RECORD, activated: 0 },
+      without('activated'),
+      without('permissions'),
+      without('groups'),
+      // What Snipe-IT shows a caller without permission to view the person: id and name only.
+      { id: 12, type: 'user', name: 'Mette Jensen' },
+    ];
+    for (const person of cases) {
+      const fetchImpl = people({}, person);
+      const result = await run(fetchImpl, 'update_user', { userId: 12, jobTitle: 'Projektleder' });
+      expect(result.isError, JSON.stringify(person)).toBe(true);
+      expect(calls(fetchImpl), JSON.stringify(person)).toEqual(['GET /api/v1/users/12']);
+    }
+    const admin = await run(people({}, { ...PERSON_RECORD, activated: true }), 'update_user', { userId: 12, email: 'x@example.com' });
+    expect(admin.content[0]!.text).toMatch(/^Refused: this person can log in to Snipe-IT/);
+    // Permissions that grant nothing (inherit 0, deny -1) and empty groups are not a refusal.
+    for (const person of [
+      { ...PERSON_RECORD, permissions: { 'assets.view': '0', 'users.edit': -1 } },
+      { ...PERSON_RECORD, permissions: null, groups: [] },
+      { ...PERSON_RECORD, permissions: '', groups: { total: 0, rows: [] } },
+    ]) {
+      const result = await run(people({}, person), 'update_user', { userId: 12, jobTitle: 'Projektleder' });
+      expect(result.isError, JSON.stringify(person)).toBeUndefined();
+    }
+  });
+
+  it('treat Snipe-IT’s HTTP 200 error answer as an error, and say so when a write is not confirmed', async () => {
+    const validation = { status: 'error', messages: { username: ['The username has already been taken.'] }, payload: null };
+    const create = await run(people({ 'POST /api/v1/users': validation }), 'create_user', MINIMAL_INPUT.create_user!);
+    expect(create.isError).toBe(true);
+    expect(create.content[0]!.text).toBe(SNIPEIT_REFUSED);
+    expect(create.failure).toEqual({ httpStatus: 200 });
+
+    const updateRefused = people({ 'PATCH /api/v1/users/12': validation });
+    const update = await run(updateRefused, 'update_user', { userId: 12, username: 'taken' });
+    expect(update.isError).toBe(true);
+    expect(update.content[0]!.text).toBe(SNIPEIT_REFUSED);
+    expect(calls(updateRefused)).toEqual(['GET /api/v1/users/12', 'PATCH /api/v1/users/12']);
+
+    const noId = await run(people({ 'POST /api/v1/users': { status: 'success', payload: null } }), 'create_user', MINIMAL_INPUT.create_user!);
+    expect(noId.content[0]!.text).toMatch(/^Snipe-IT did not confirm the new person/);
+    const noStatus = await run(people({ 'PATCH /api/v1/users/12': { payload: { id: 12 } } }), 'update_user', MINIMAL_INPUT.update_user!);
+    expect(noStatus.content[0]!.text).toMatch(/^Snipe-IT did not confirm the change/);
+  });
+
+  it('say the person was created, with its id, when the read-back after a create fails, never that nothing changed', async () => {
+    for (const readBack of [
+      new Response('', { status: 500 }),
+      { status: 'error', messages: 'User not found', payload: null },
+      { id: 12, type: 'user', name: 'Mette Jensen' },
+      { ...PERSON_RECORD, id: 13 },
+    ]) {
+      const result = await run(people({ 'GET /api/v1/users/12': readBack }), 'create_user', MINIMAL_INPUT.create_user!);
+      expect(result.isError, JSON.stringify(readBack)).toBe(true);
+      const text = result.content[0]!.text;
+      expect(text).toMatch(/^Snipe-IT created the person \(userId 12\), but reading it back failed/);
+      expect(text).toContain('Check the person in Snipe-IT.');
+      expect(text).not.toMatch(/nothing (was )?changed/i);
+    }
+  });
+
+  it('say that Snipe-IT moves the person’s checked-out assets with a new location', async () => {
+    const moved = await run(people(), 'update_user', { userId: 12, locationId: 6 });
+    expect((moved.structuredContent as { note?: string }).note).toBe("Snipe-IT moves the person's checked-out assets with them.");
+    const stayed = await run(people(), 'update_user', { userId: 12, jobTitle: 'Projektleder' });
+    expect(stayed.structuredContent).not.toHaveProperty('note');
+    expect(snipeItToolCatalog.find(tool => tool.name === 'update_user')!.description).toContain(
+      'A new location also moves the assets checked out to the person',
+    );
+  });
+
+  it('say so when Snipe-IT shows a new person able to log in anyway', async () => {
+    const fetchImpl = people({ 'GET /api/v1/users/12': { ...PERSON_RECORD, activated: true } });
+    const result = await run(fetchImpl, 'create_user', MINIMAL_INPUT.create_user!);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).toMatch(/created the person \(userId 12\) but shows it able to log in/);
+  });
+
+  it('are writes: off without the host’s write policy, and found by search_capabilities when offered', async () => {
+    for (const name of ['create_user', 'update_user']) {
+      const fetchImpl = people();
+      const result = await gateway(fetchImpl).callTool(name, MINIMAL_INPUT[name]!);
+      expect(result.isError).toBe(true);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+    const found = await gateway(snipeit(), { policy: { enableWrites: true } }).callTool('search_capabilities', { query: 'opret bruger' });
+    expect(JSON.stringify(found.structuredContent)).toContain('snipeit_create_user');
+  });
+});
+
+describe('Snipe-IT embedded client fixed list of changes', () => {
+  const client = (fetchImpl: typeof fetch) =>
+    new SnipeItClient({ apiToken: TOKEN_A, baseUrl: BASE, fetchImpl, embedded: { redactor: new SecretRedactor(), resolveHost } });
+
+  it('sends the changes on the list, and refuses any other POST, PATCH or DELETE before anything is sent', async () => {
+    const fetchImpl = snipeit({ status: 'success', payload: { id: 12 } });
+    const c = client(fetchImpl);
+    await expect(c.post('/users', {})).resolves.toMatchObject({ status: 'success' });
+    await expect(c.patch('/users/12', {})).resolves.toMatchObject({ status: 'success' });
+    await expect(c.post('/hardware/7/checkout', {})).resolves.toMatchObject({ status: 'success' });
+    await expect(c.delete('/consumables/6')).resolves.toMatchObject({ status: 'success' });
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    fetchImpl.mockClear();
+    for (const call of [
+      () => c.post('/users/12/two_factor_reset', {}),
+      () => c.post('/groups', {}),
+      () => c.patch('/groups/1', {}),
+      () => c.patch('/users/12/permissions', {}),
+      () => c.patch('/users/me', {}),
+      () => c.post('/users/12/restore', {}),
+      () => c.delete('/users/12'),
+      () => c.patch('/settings', {}),
+      () => c.post('/accessories/5/checkout', {}),
+      () => c.patch('/users/12/../groups/1', {}),
+    ]) {
+      await expect(call()).rejects.toThrow(EMBEDDED_WRITE_REFUSED);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

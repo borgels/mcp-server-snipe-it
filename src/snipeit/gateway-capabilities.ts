@@ -9,7 +9,9 @@ import type { SnipeItCapability } from './capabilities.js';
 export const TOKEN_USER_NOTE =
   'Runs as the Snipe-IT user who owns the API key; Snipe-IT applies that user’s permissions and records changes as theirs.';
 
-const LIST_NOTE = 'Lists return {total, rows}; page with limit (at most 100) and offset.';
+const PERSON_NOTE = 'Never sets login, passwords, permissions, groups or two-factor settings.';
+
+const LIST_NOTE ='Lists return {total, rows}; page with limit (at most 100) and offset.';
 
 export const GATEWAY_CAPABILITIES: readonly SnipeItCapability[] = [
   {
@@ -211,6 +213,26 @@ export const GATEWAY_CAPABILITIES: readonly SnipeItCapability[] = [
     identifierFormats: ['seatId from get_license with includeSeats.'],
     safetyNotes: [TOKEN_USER_NOTE, 'On a license that is not reassignable, a freed seat cannot be used again.'],
     keywords: ['license', 'licens', 'seat', 'frigiv', 'release'],
+  },
+  {
+    id: 'snipeit_create_user',
+    title: 'Create person (Snipe-IT)',
+    description: 'Create a person equipment can be checked out to, unable to log in to Snipe-IT.',
+    risk: 'write',
+    examples: [{ firstName: 'Mette', lastName: 'Jensen', username: 'mje', email: 'mje@example.com', departmentId: 2 }],
+    identifierFormats: ['departmentId from list_reference_data, locationId from list_locations.'],
+    safetyNotes: [TOKEN_USER_NOTE, PERSON_NOTE],
+    keywords: ['create', 'opret', 'new', 'ny', 'user', 'bruger', 'person', 'medarbejder', 'employee'],
+  },
+  {
+    id: 'snipeit_update_user',
+    title: 'Update person (Snipe-IT)',
+    description: 'Change a person’s name, email, employee number, job title, phone, department, location, company or notes.',
+    risk: 'write',
+    examples: [{ userId: 12, jobTitle: 'Projektleder', departmentId: 3 }],
+    identifierFormats: ['userId from list_users.'],
+    safetyNotes: [TOKEN_USER_NOTE, PERSON_NOTE, 'Refuses a person who can log in or holds permissions or groups. Only the fields given change.'],
+    keywords: ['update', 'opdater', 'ret', 'user', 'bruger', 'person', 'medarbejder', 'afdeling', 'department'],
   },
   ...(['asset', 'license', 'accessory', 'consumable'] as const).map(kind => ({
     id: `snipeit_delete_${kind}`,
