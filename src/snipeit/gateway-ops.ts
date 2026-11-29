@@ -759,8 +759,18 @@ export async function createPerson(
   if (answer?.status !== 'success' || typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId < 1) {
     throw new Error('Snipe-IT did not confirm the new person with an id. Look it up with list_users before trying again.');
   }
-  const person = await readPerson(client, userId);
-  if (!cannotLogIn(person)) {
+  // The person exists from here on: a failed read-back must say so, never that nothing changed.
+  let person: Json;
+  let checked: boolean;
+  try {
+    person = await readPerson(client, userId);
+    checked = cannotLogIn(person);
+  } catch {
+    throw new Error(
+      `Snipe-IT created the person (userId ${userId}), but reading it back failed, so it could not be checked that the person cannot log in and holds no permissions or groups. Check the person in Snipe-IT.`,
+    );
+  }
+  if (!checked) {
     throw new Error(
       `Snipe-IT created the person (userId ${userId}) but shows it able to log in or holding permissions or groups. Check the person in Snipe-IT.`,
     );
@@ -792,8 +802,12 @@ export async function updatePerson(client: SnipeItClient, input: PersonFieldsInp
     before,
     after: Object.fromEntries(Object.keys(body).map(field => [field, heldValue(after, field)])),
     user: PERSON(after),
+    ...(body.location_id !== undefined ? { note: LOCATION_MOVES_ASSETS } : {}),
   };
 }
+
+/** Our own note on a changed location: Snipe-IT moves what is checked out to the person along with it. */
+export const LOCATION_MOVES_ASSETS = 'Snipe-IT also moved the assets checked out to the person to the new location.';
 
 // --- deletes ------------------------------------------------------------------------------------------------------
 //

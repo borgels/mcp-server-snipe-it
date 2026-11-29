@@ -1290,6 +1290,34 @@ describe('Snipe-IT gateway people', () => {
     expect(noStatus.content[0]!.text).toMatch(/^Snipe-IT did not confirm the change/);
   });
 
+  it('say the person was created, with its id, when the read-back after a create fails, never that nothing changed', async () => {
+    for (const readBack of [
+      new Response('', { status: 500 }),
+      { status: 'error', messages: 'User not found', payload: null },
+      { id: 12, type: 'user', name: 'Mette Jensen' },
+      { ...PERSON_RECORD, id: 13 },
+    ]) {
+      const result = await run(people({ 'GET /api/v1/users/12': readBack }), 'create_user', MINIMAL_INPUT.create_user!);
+      expect(result.isError, JSON.stringify(readBack)).toBe(true);
+      const text = result.content[0]!.text;
+      expect(text).toMatch(/^Snipe-IT created the person \(userId 12\), but reading it back failed/);
+      expect(text).toContain('Check the person in Snipe-IT.');
+      expect(text).not.toMatch(/nothing (was )?changed/i);
+    }
+  });
+
+  it('say that a new location also moved the assets checked out to the person', async () => {
+    const moved = await run(people(), 'update_user', { userId: 12, locationId: 6 });
+    expect((moved.structuredContent as { note?: string }).note).toBe(
+      'Snipe-IT also moved the assets checked out to the person to the new location.',
+    );
+    const stayed = await run(people(), 'update_user', { userId: 12, jobTitle: 'Projektleder' });
+    expect(stayed.structuredContent).not.toHaveProperty('note');
+    expect(snipeItToolCatalog.find(tool => tool.name === 'update_user')!.description).toContain(
+      'A new location also moves the assets checked out to the person',
+    );
+  });
+
   it('say so when Snipe-IT shows a new person able to log in anyway', async () => {
     const fetchImpl = people({ 'GET /api/v1/users/12': { ...PERSON_RECORD, activated: true } });
     const result = await run(fetchImpl, 'create_user', MINIMAL_INPUT.create_user!);

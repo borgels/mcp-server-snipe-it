@@ -273,7 +273,9 @@ anything is sent.
   random one generated per call (32 random bytes plus one character of each
   kind a complexity setting may ask for); it is never returned, logged or
   stored. The person is read back, and the tool reports an error if Snipe-IT
-  shows the person able to log in or holding permissions or groups.
+  shows the person able to log in or holding permissions or groups. If the
+  read-back fails, the error says the person was created (with its userId)
+  but could not be checked, so it should be checked in Snipe-IT.
 - `update_user` reads the person first and changes only one who cannot log in
   (`activated: false`) and holds no permission, role or groups. Accounts that
   can log in are changed in Snipe-IT itself, because changing the email or
@@ -281,7 +283,8 @@ anything is sent.
   of Snipe-IT's answer refuses too. Only the fields given are sent, by PATCH.
   The answer has the old values of the fields sent (`before`) and what
   Snipe-IT holds afterwards (`after`, `user`). A new location also moves the
-  assets checked out to the person (Snipe-IT does this itself).
+  assets checked out to the person (Snipe-IT does this itself), and the answer
+  then has a `note` saying so.
 
 Snipe-IT answers a refused value with HTTP 200 and `"status": "error"`; both
 tools report that as an error. The embedded client has a fixed list of the

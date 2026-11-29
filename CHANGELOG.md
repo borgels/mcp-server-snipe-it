@@ -11,12 +11,16 @@
     a random one generated per call (32 random bytes plus one character of
     each kind), which is never returned, logged or stored. Read back
     afterwards; an error if Snipe-IT shows the person able to log in or
-    holding permissions or groups.
+    holding permissions or groups. When the read-back fails, the error says
+    the person was created (with its userId) and could not be checked, so it
+    should be checked in Snipe-IT.
   - `update_user`: the same fields, only those given, by PATCH. Reads the
     person first and refuses one who can log in (`activated` not false), holds
     a permission, a role or groups, or is deleted; a field left out of the
     answer refuses too. Returns the old values of the fields sent as `before`,
-    and what Snipe-IT holds afterwards as `after` and `user`.
+    and what Snipe-IT holds afterwards as `after` and `user`. A new location
+    also moves the assets checked out to the person (Snipe-IT does this); the
+    answer then has a `note` saying so.
   - Never sent by either tool: `password` (other than the random one above),
     `activated: true`, `permissions`, `groups`, `manager_id`, `ldap_import`,
     two-factor fields, `company_ids`, `vip`, `remote`, `autoassign_licenses`
