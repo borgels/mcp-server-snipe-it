@@ -18,6 +18,28 @@ export const PRIVATE_ADDRESS_REFUSED = 'Refused: the Snipe-IT address points to 
 export const SNIPEIT_REFUSED =
   'Snipe-IT refused the request (it answered with status "error"). Check the ids and values; Snipe-IT’s own message is not passed on.';
 
+/** Our own text when an embedded client is asked for a change that is not on its fixed list. Nothing is sent. */
+export const EMBEDDED_WRITE_REFUSED = 'Refused: this connection does not make that change in Snipe-IT. Nothing was sent.';
+
+/**
+ * The fixed list of changes an embedded (gateway) client sends: method and path under /api/v1, ids as digits. Every
+ * other POST, PATCH or DELETE is refused before anything is sent. PUT is never used.
+ */
+const EMBEDDED_WRITES: ReadonlyArray<readonly ['POST' | 'PATCH' | 'DELETE', RegExp]> = [
+  ['POST', /^\/hardware$/],
+  ['PATCH', /^\/hardware\/\d+$/],
+  ['POST', /^\/hardware\/\d+\/(?:checkout|checkin|audit)$/],
+  ['PATCH', /^\/licenses\/\d+\/seats\/\d+$/],
+  ['POST', /^\/users$/],
+  ['PATCH', /^\/users\/\d+$/],
+  ['DELETE', /^\/(?:hardware|licenses|accessories|consumables)\/\d+$/],
+];
+
+function isEmbeddedWrite(method: string, path: string): boolean {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return EMBEDDED_WRITES.some(([allowed, pattern]) => allowed === method && pattern.test(normalized));
+}
+
 export interface SnipeItClientOptions {
   apiToken?: string;
   baseUrl?: string;
@@ -269,6 +291,10 @@ export class SnipeItClient {
     query?: Record<string, QueryValue>,
     body?: unknown,
   ): Promise<T> {
+    if (method !== 'GET' && !isEmbeddedWrite(method, path)) {
+      // Before anything is sent: the gateway's tools change only what the fixed list names.
+      throw new Error(EMBEDDED_WRITE_REFUSED);
+    }
     const url = this.buildUrl(path, query);
     const headers: Record<string, string> = {
       Accept: 'application/json',

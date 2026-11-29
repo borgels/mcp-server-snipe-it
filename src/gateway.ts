@@ -351,6 +351,24 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     upstream: [patch('/licenses/{licenseId}/seats/{seatId}')],
   },
   {
+    name: 'create_user',
+    title: 'Create Snipe-IT person',
+    description:
+      'Create a person equipment can be checked out to: first name and a unique user name, and optionally last name, email, employee number, job title, phone, department, location, company and notes. The person is created unable to log in to Snipe-IT, with no permissions and no groups; login, passwords, permissions, groups and two-factor settings cannot be set here. Reads the person back and returns what Snipe-IT holds.',
+    riskLevel: 'write',
+    summary: 'Snipe-IT person created.',
+    upstream: [post('/users'), get('/users/{userId}')],
+  },
+  {
+    name: 'update_user',
+    title: 'Update Snipe-IT person',
+    description:
+      'Change a person’s name, user name, email, employee number, job title, phone, department, location, company or notes. Only the fields given change. Reads the person first and refuses one who can log in to Snipe-IT or holds permissions or groups: such accounts are changed in Snipe-IT itself. Login, passwords, permissions, groups and two-factor settings cannot be changed here. A new location also moves the assets checked out to the person (Snipe-IT does this). Returns the old values of the fields changed as before, and what Snipe-IT holds afterwards.',
+    riskLevel: 'write',
+    summary: 'Snipe-IT person updated.',
+    upstream: [get('/users/{userId}'), patch('/users/{userId}')],
+  },
+  {
     name: 'delete_asset',
     title: 'Delete Snipe-IT asset that was never handed out',
     description:

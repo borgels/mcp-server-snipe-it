@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.0 (2026-11-29)
+
+- Two write tools in the embedded gateway for the people equipment is checked
+  out to, off unless the host enables writes:
+  - `create_user`: first name and a unique user name, and optionally last
+    name, email, employee number, job title, phone, department, location,
+    company and notes. The person is always created with `activated: false`
+    (cannot log in). Snipe-IT versions that require a password on creation get
+    a random one generated per call (32 random bytes plus one character of
+    each kind), which is never returned, logged or stored. Read back
+    afterwards; an error if Snipe-IT shows the person able to log in or
+    holding permissions or groups.
+  - `update_user`: the same fields, only those given, by PATCH. Reads the
+    person first and refuses one who can log in (`activated` not false), holds
+    a permission, a role or groups, or is deleted; a field left out of the
+    answer refuses too. Returns the old values of the fields sent as `before`,
+    and what Snipe-IT holds afterwards as `after` and `user`.
+  - Never sent by either tool: `password` (other than the random one above),
+    `activated: true`, `permissions`, `groups`, `manager_id`, `ldap_import`,
+    two-factor fields, `company_ids`, `vip`, `remote`, `autoassign_licenses`
+    or anything else outside the allowlist. Input schemas are strict, so an
+    unknown field is refused, not dropped.
+- The embedded client has a fixed list of the changes it sends (method and
+  path); any other POST, PATCH or DELETE is refused before anything is sent.
+
 ## 0.8.0 (2026-11-29)
 
 - Four delete tools in the embedded gateway, annotated destructive

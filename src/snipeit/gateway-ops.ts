@@ -1,3 +1,4 @@
+import { randomBytes, randomInt } from 'node:crypto';
 import type { QueryValue, SnipeItClient } from './client.js';
 import { safePathSegment } from './path.js';
 
@@ -8,7 +9,8 @@ import { safePathSegment } from './path.js';
  * field that is not named here is never passed on. So a license's product
  * key (`product_key`, the `serial` of a license) is never returned, nor are
  * custom fields of assets (they can hold encrypted values such as recovery
- * keys), phone numbers, addresses or employee numbers of users, IP addresses
+ * keys), addresses, permissions or groups of users (phone numbers and
+ * employee numbers only from the person tools, which set them), IP addresses
  * and user agents of the activity log, or anything Snipe-IT adds later.
  */
 
@@ -605,6 +607,192 @@ export async function checkinLicenseSeat(
     await client.patch(`/licenses/${input.licenseId}/seats/${input.seatId}`, { assigned_to: null, asset_id: null, notes: input.note }),
     SEAT_WRITE,
   );
+}
+
+// --- people (users who are handed equipment) ----------------------------------------------------------------------
+//
+// The person records equipment is checked out to. Only the fields of an allowlist are ever sent: names, user name,
+// email, employee number, job title, phone, department, location, company and notes. Never a password the caller
+// chooses, `activated` (whether the person can log in) other than false on creation, permissions, groups, two-factor
+// settings, LDAP flags or a manager. A new person is created unable to log in, and only a person who cannot log in
+// and holds no permissions or groups is changed.
+
+/** The input fields of the person tools and the Snipe-IT field each one is sent as. */
+const PERSON_FIELDS = {
+  firstName: 'first_name',
+  lastName: 'last_name',
+  username: 'username',
+  email: 'email',
+  employeeNumber: 'employee_num',
+  jobTitle: 'jobtitle',
+  phone: 'phone',
+  departmentId: 'department_id',
+  locationId: 'location_id',
+  companyId: 'company_id',
+  notes: 'notes',
+} as const;
+
+export type PersonFieldsInput = { [K in keyof typeof PERSON_FIELDS]?: K extends `${string}Id` ? number : string };
+
+/** The Snipe-IT fields of a person as the person tools return them, read back from Snipe-IT. */
+const PERSON = projector({
+  id: plain,
+  name: plain,
+  first_name: plain,
+  last_name: plain,
+  username: plain,
+  email: plain,
+  employee_num: plain,
+  jobtitle: plain,
+  phone: plain,
+  department: ref,
+  location: ref,
+  company: ref,
+  notes: plain,
+  activated: plain,
+});
+
+/** The check of a person could not be made: nothing was changed. Our own text. */
+export const PERSON_NOT_CHECKED = 'Snipe-IT did not give what is needed to check the person, so nothing was changed.';
+
+/** Our own text for a person who can log in or holds permissions or groups. */
+export const PERSON_REFUSED =
+  'Refused: this person can log in to Snipe-IT or holds permissions or groups. Such accounts are changed in Snipe-IT itself, not here. Nothing was changed.';
+
+/** The allowlisted fields given, as Snipe-IT names them. Anything else in the input is never sent. */
+function personFields(input: PersonFieldsInput): Json {
+  const body: Json = {};
+  for (const [field, upstream] of Object.entries(PERSON_FIELDS) as Array<[keyof typeof PERSON_FIELDS, string]>) {
+    if (input[field] !== undefined) body[upstream] = input[field];
+  }
+  return body;
+}
+
+/** True when a decoded permissions value grants anything (Snipe-IT writes a grant as 1, "1" or true). */
+function grantsSomething(permissions: unknown): boolean {
+  if (permissions === null || permissions === '') return false;
+  if (typeof permissions === 'string') {
+    // Some versions give the stored JSON text; text that is not JSON is taken as a grant.
+    try {
+      return grantsSomething(JSON.parse(permissions) as unknown);
+    } catch {
+      return true;
+    }
+  }
+  if (Array.isArray(permissions)) return permissions.length > 0;
+  const object = asObject(permissions);
+  if (!object) return true;
+  return Object.values(object).some(value => {
+    if (value === 0 || value === '0' || value === -1 || value === '-1' || value === false || value === null) return false;
+    return true;
+  });
+}
+
+/**
+ * Whether a person read from Snipe-IT cannot log in and holds no permissions, role or groups. A field that is left out
+ * is not a no: the check fails (PERSON_NOT_CHECKED).
+ */
+function cannotLogIn(person: Json): boolean {
+  if (typeof person.activated !== 'boolean' || !Object.hasOwn(person, 'permissions') || !Object.hasOwn(person, 'groups')) {
+    throw new Error(PERSON_NOT_CHECKED);
+  }
+  const hasRole = person.role !== undefined && person.role !== null;
+  return person.activated === false && !grantsSomething(person.permissions) && !holdsGroups(person.groups) && !hasRole;
+}
+
+/** Whether a user's `groups` holds any group. Only null, an empty list or `{total: 0}` without rows is none. */
+function holdsGroups(groups: unknown): boolean {
+  if (groups === null) return false;
+  if (Array.isArray(groups)) return groups.length > 0;
+  const object = asObject(groups);
+  if (object && object.total === 0 && (object.rows === undefined || (Array.isArray(object.rows) && object.rows.length === 0))) {
+    return false;
+  }
+  return true;
+}
+
+/** A person read from Snipe-IT, with the id asked for and not deleted. */
+async function readPerson(client: SnipeItClient, userId: number): Promise<Json> {
+  const person = asObject(await client.get(`/users/${userId}`));
+  if (!person || person.id !== userId) throw new Error(PERSON_NOT_CHECKED);
+  if (person.deleted_at !== null && person.deleted_at !== undefined) {
+    throw new Error('Refused: the person is deleted in Snipe-IT. Nothing was changed.');
+  }
+  return person;
+}
+
+/** The value a person read from Snipe-IT holds for a field the tools send (a related record by its id). */
+function heldValue(person: Json, upstream: string): unknown {
+  if (upstream.endsWith('_id')) {
+    const related = person[upstream.slice(0, -3)];
+    if (related === null || related === undefined) return null;
+    const id = asObject(related)?.id;
+    return typeof id === 'number' ? id : null;
+  }
+  const value = plain(person[upstream]);
+  return value === undefined ? null : value;
+}
+
+/**
+ * A password nobody knows, for Snipe-IT versions that require one on creation: 32 random bytes and one character of
+ * each kind a complexity setting may ask for. It is never returned, logged or stored; the person is created with
+ * `activated: false`, so it cannot be used to log in.
+ */
+function unknownPassword(): string {
+  const pick = (set: string) => set[randomInt(set.length)]!;
+  return `${randomBytes(32).toString('base64url')}${pick('ABCDEFGHJKLMNPQRSTUVWXYZ')}${pick('abcdefghijkmnopqrstuvwxyz')}${pick('23456789')}${pick('!#%+:=?@')}`;
+}
+
+/**
+ * Create a person who is handed equipment. Created unable to log in (`activated: false`), with no permissions and no
+ * groups; read back afterwards, and an error if Snipe-IT shows the person able to log in anyway.
+ */
+export async function createPerson(
+  client: SnipeItClient,
+  input: PersonFieldsInput & { firstName: string; username: string },
+): Promise<unknown> {
+  const password = unknownPassword();
+  const answer = asObject(
+    await client.post('/users', { ...personFields(input), activated: false, password, password_confirmation: password }),
+  );
+  const userId = asObject(answer?.payload)?.id;
+  if (answer?.status !== 'success' || typeof userId !== 'number' || !Number.isSafeInteger(userId) || userId < 1) {
+    throw new Error('Snipe-IT did not confirm the new person with an id. Look it up with list_users before trying again.');
+  }
+  const person = await readPerson(client, userId);
+  if (!cannotLogIn(person)) {
+    throw new Error(
+      `Snipe-IT created the person (userId ${userId}) but shows it able to log in or holding permissions or groups. Check the person in Snipe-IT.`,
+    );
+  }
+  return { created: true, userId, user: PERSON(person) };
+}
+
+/**
+ * Change a person who is handed equipment. Reads the person first and changes only one who cannot log in and holds no
+ * permissions, role or groups; sends only the fields given, by PATCH; reads the person again and returns what
+ * Snipe-IT holds, with the old values of the fields sent as `before`.
+ */
+export async function updatePerson(client: SnipeItClient, input: PersonFieldsInput & { userId: number }): Promise<unknown> {
+  const body = personFields(input);
+  if (Object.keys(body).length === 0) {
+    throw new Error('Give at least one field to change.');
+  }
+  const person = await readPerson(client, input.userId);
+  if (!cannotLogIn(person)) throw new Error(PERSON_REFUSED);
+  const before = Object.fromEntries(Object.keys(body).map(field => [field, heldValue(person, field)]));
+  const answer = asObject(await client.patch(`/users/${input.userId}`, body));
+  if (answer?.status !== 'success') {
+    throw new Error('Snipe-IT did not confirm the change. Look the person up with list_users before trying again.');
+  }
+  const after = await readPerson(client, input.userId);
+  return {
+    updated: true,
+    userId: input.userId,
+    before,
+    after: Object.fromEntries(Object.keys(body).map(field => [field, heldValue(after, field)])),
+    user: PERSON(after),
+  };
 }
 
 // --- deletes ------------------------------------------------------------------------------------------------------

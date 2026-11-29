@@ -246,6 +246,8 @@ The module exports:
 | `audit_asset` | write | off | `POST /api/v1/hardware/{assetId}/audit` |
 | `checkout_license_seat` | write | off | `GET /api/v1/licenses/{licenseId}/seats/{seatId}`, `PATCH /api/v1/licenses/{licenseId}/seats/{seatId}` (only a free seat) |
 | `checkin_license_seat` | write | off | `PATCH /api/v1/licenses/{licenseId}/seats/{seatId}` |
+| `create_user` | write | off | `POST /api/v1/users`, `GET /api/v1/users/{userId}` (read back) |
+| `update_user` | write | off | `GET /api/v1/users/{userId}`, `PATCH /api/v1/users/{userId}` (only a person who cannot log in) |
 | `delete_asset` | destructive | off | `GET /api/v1/hardware/{assetId}`, `GET /api/v1/maintenances`, `GET /api/v1/reports/activity`, `DELETE /api/v1/hardware/{assetId}` |
 | `delete_license` | destructive | off | `GET /api/v1/licenses/{licenseId}`, `GET /api/v1/reports/activity`, `DELETE /api/v1/licenses/{licenseId}` |
 | `delete_accessory` | destructive | off | `GET /api/v1/accessories/{accessoryId}`, `GET /api/v1/reports/activity`, `DELETE /api/v1/accessories/{accessoryId}` |
@@ -258,6 +260,33 @@ location, notes, order number, purchase date and warranty months. Read tools
 get a client that can only `GET`. The MCP server's own tools
 (`snipeit_list_entities`, `snipeit_create_entity`, `snipeit_checkout`, ...)
 are unchanged.
+
+**People.** `create_user` and `update_user` are for the people equipment is
+checked out to. They send only first and last name, user name, email,
+employee number, job title, phone, department, location, company and notes.
+Never login, passwords, permissions, groups, a manager, LDAP or two-factor
+fields: the input schemas are strict, so such a field is refused before
+anything is sent.
+
+- `create_user` always sends `activated: false`, so the person cannot log in.
+  Older Snipe-IT versions require a password on creation, so the tool sends a
+  random one generated per call (32 random bytes plus one character of each
+  kind a complexity setting may ask for); it is never returned, logged or
+  stored. The person is read back, and the tool reports an error if Snipe-IT
+  shows the person able to log in or holding permissions or groups.
+- `update_user` reads the person first and changes only one who cannot log in
+  (`activated: false`) and holds no permission, role or groups. Accounts that
+  can log in are changed in Snipe-IT itself, because changing the email or
+  user name of such an account could hand someone its login. A field left out
+  of Snipe-IT's answer refuses too. Only the fields given are sent, by PATCH.
+  The answer has the old values of the fields sent (`before`) and what
+  Snipe-IT holds afterwards (`after`, `user`). A new location also moves the
+  assets checked out to the person (Snipe-IT does this itself).
+
+Snipe-IT answers a refused value with HTTP 200 and `"status": "error"`; both
+tools report that as an error. The embedded client has a fixed list of the
+changes it sends (method and path); any other POST, PATCH or DELETE is
+refused before anything is sent.
 
 **Deletes.** Each delete tool reads the record first and refuses one with
 history; a check that cannot be made (a field left out, a list without its
@@ -289,7 +318,9 @@ returned, nor are custom fields of assets (they can hold encrypted values such
 as recovery keys), phone numbers, addresses, employee numbers or permissions
 of users, or the IP address, user agent and change details of activity
 entries. A user is returned as name, user name, email, department, location
-and the counts of what is assigned.
+and the counts of what is assigned. `create_user` and `update_user` return the
+fields they can set (so also employee number, job title, phone, company and
+notes) and whether the person can log in, never permissions or groups.
 
 **Address and network.** Every connection goes only to public addresses:
 the host name is resolved and every address must be public unicast
