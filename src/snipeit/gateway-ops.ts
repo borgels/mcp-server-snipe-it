@@ -806,8 +806,8 @@ export async function updatePerson(client: SnipeItClient, input: PersonFieldsInp
   };
 }
 
-/** Our own note on a changed location: Snipe-IT moves what is checked out to the person along with it. */
-export const LOCATION_MOVES_ASSETS = 'Snipe-IT also moved the assets checked out to the person to the new location.';
+/** Our own note on a changed location: the rule Snipe-IT applies, not a checked effect. */
+export const LOCATION_MOVES_ASSETS = "Snipe-IT moves the person's checked-out assets with them.";
 
 // --- deletes ------------------------------------------------------------------------------------------------------
 //

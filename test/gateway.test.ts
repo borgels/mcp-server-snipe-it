@@ -1306,11 +1306,9 @@ describe('Snipe-IT gateway people', () => {
     }
   });
 
-  it('say that a new location also moved the assets checked out to the person', async () => {
+  it('say that Snipe-IT moves the person’s checked-out assets with a new location', async () => {
     const moved = await run(people(), 'update_user', { userId: 12, locationId: 6 });
-    expect((moved.structuredContent as { note?: string }).note).toBe(
-      'Snipe-IT also moved the assets checked out to the person to the new location.',
-    );
+    expect((moved.structuredContent as { note?: string }).note).toBe("Snipe-IT moves the person's checked-out assets with them.");
     const stayed = await run(people(), 'update_user', { userId: 12, jobTitle: 'Projektleder' });
     expect(stayed.structuredContent).not.toHaveProperty('note');
     expect(snipeItToolCatalog.find(tool => tool.name === 'update_user')!.description).toContain(
