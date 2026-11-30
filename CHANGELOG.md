@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1 (2026-11-30)
+
+- CI and publish workflows check out the code with `persist-credentials: false`,
+  so the GitHub token is not left in the checkout. No change to the server itself.
+
 ## 0.9.0 (2026-11-29)
 
 - Two write tools in the embedded gateway for the people equipment is checked
