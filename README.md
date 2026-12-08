@@ -64,7 +64,9 @@ npm run build
 Claude Code:
 
 ```bash
-claude mcp add snipe-it   --env SNIPEIT_BASE_URL=<Snipe-IT address> --env SNIPEIT_API_TOKEN=<key>   -- node /path/to/mcp-server-snipe-it/dist/stdio.js
+claude mcp add snipe-it \
+  --env SNIPEIT_BASE_URL=<Snipe-IT address> --env SNIPEIT_API_TOKEN=<key> \
+  -- node /path/to/mcp-server-snipe-it/dist/stdio.js
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
