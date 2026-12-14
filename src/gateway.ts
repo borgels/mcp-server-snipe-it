@@ -5,6 +5,7 @@ import { fixedOutputs, withheldResult } from './fallbacks.js';
 import { admitsKey, KEY_REFUSED, leaksSecret, maskedText, sealedError } from './key-admission.js';
 import { redactDeep, redactText } from './redaction.js';
 import { normalizeSnipeItBaseUrl } from './snipeit/address.js';
+import { assetOverviewOutputShape, listAssetsOutputShape } from './snipeit/asset-answers.js';
 import { writeAuditEvent } from './snipeit/audit.js';
 import { SnipeItClient, type SnipeItClientOptions } from './snipeit/client.js';
 import type { ResolveHost } from './snipeit/network.js';
@@ -75,6 +76,13 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, when the tool has one.
+   * A successful call then returns its data as `structuredContent` in this form, so a host can list the form and check
+   * each answer against it. An answer that does not fit goes on as text only, without structuredContent. Absent for a
+   * tool that passes Snipe-IT's data on in its own form.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -118,6 +126,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** Every Snipe-IT request the tool may make. Empty for a tool that does not call Snipe-IT. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
@@ -172,6 +182,8 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   summary: string;
   upstream: readonly GatewayUpstreamOperation[];
   broad?: boolean;
+  /** The fixed form of a successful answer (outputSchema), when the tool has one. */
+  output?: z.ZodObject;
 }> = [
   {
     name: 'search_capabilities',
@@ -193,10 +205,21 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     name: 'list_assets',
     title: 'List Snipe-IT assets',
     description:
-      'Search and filter hardware assets: free text, status (RTD = ready to deploy, Deployed, Undeployable, Archived, Requestable), status label, model, category, manufacturer, company, location, or what they are checked out to. `due` lists assets due or overdue for audit or check-in instead. Custom fields are not returned.',
+      'Search and filter hardware assets: free text, status (RTD = ready to deploy, Deployed, Pending, Undeployable, Archived, Requestable), status label, model, category, manufacturer, company, location, or what they are checked out to. `due` lists assets due or overdue for audit or check-in instead, the earliest due first. Returns the total on every page, and dates as YYYY-MM-DD. Custom fields are not returned.',
     riskLevel: 'read',
     summary: 'Snipe-IT assets.',
     upstream: [get('/hardware'), get('/hardware/audits/{state}'), get('/hardware/checkins/{state}')],
+    output: z.strictObject(listAssetsOutputShape),
+  },
+  {
+    name: 'get_asset_overview',
+    title: 'Get Snipe-IT asset overview',
+    description:
+      "Counts of the hardware assets in one call: in all (as Snipe-IT's asset list counts them: archived left out unless Snipe-IT is set to show them), per status (ready to deploy, deployed, pending, undeployable, archived), due and overdue for audit, overdue for check-in, and per asset category, the most first. Each count has the list_assets filter that lists the assets behind it.",
+    riskLevel: 'read',
+    summary: 'Snipe-IT asset overview.',
+    upstream: [get('/hardware'), get('/hardware/audits/{state}'), get('/hardware/checkins/{state}'), get('/categories')],
+    output: z.strictObject(assetOverviewOutputShape),
   },
   {
     name: 'get_asset',
@@ -440,6 +463,20 @@ function toJsonSchema(schema: z.ZodType): GatewayJsonObject {
   return json as GatewayJsonObject;
 }
 
+/**
+ * JSON Schema for a tool's answer form: as the answer is (io `output`), with its patterns (dates, amounts) kept, so a
+ * host checks them too. `format` is dropped, as for the input.
+ */
+function toOutputJsonSchema(schema: z.ZodType): GatewayJsonObject {
+  const { $schema: _ignored, ...json } = z.toJSONSchema(schema, {
+    io: 'output',
+    override: ctx => {
+      delete (ctx.jsonSchema as Record<string, unknown>).format;
+    },
+  }) as Record<string, unknown>;
+  return json as GatewayJsonObject;
+}
+
 function deepFreeze<T>(value: T): T {
   if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
     for (const entry of Object.values(value)) {
@@ -473,6 +510,7 @@ function definition(tool: (typeof GATEWAY_TOOLS)[number]): GatewayToolDefinition
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(registered.inputSchema),
+    ...(tool.output ? { outputSchema: toOutputJsonSchema(tool.output) } : {}),
   };
 }
 
@@ -496,6 +534,9 @@ export const snipeItToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze
 const GATEWAY_TOOL_NAMES: readonly string[] = GATEWAY_TOOLS.map(tool => `${TOOL_PREFIX}${tool.name}`);
 const SUMMARIES: ReadonlyMap<string, string> = new Map(
   GATEWAY_TOOLS.map(tool => [`${TOOL_PREFIX}${tool.name}`, tool.summary]),
+);
+const OUTPUTS: ReadonlyMap<string, z.ZodObject> = new Map(
+  GATEWAY_TOOLS.flatMap(tool => (tool.output ? [[`${TOOL_PREFIX}${tool.name}`, tool.output] as const] : [])),
 );
 
 /** KEY_REFUSED with every run that shares a piece with any of the secrets masked, so it holds no piece of one. */
@@ -633,7 +674,7 @@ function buildSnipeItGateway(options: SnipeItGatewayOptions, apiToken: string, r
       }
 
       const result = await tool.handler(parsed.data as Record<string, unknown>);
-      return normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Snipe-IT gateway result.');
+      return normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Snipe-IT gateway result.', OUTPUTS.get(name));
     } catch (error) {
       return errorResult(redactText(error instanceof Error ? error.message : String(error), redactor), failureMetadata(error));
     }
@@ -646,12 +687,18 @@ const UNKNOWN_TOOL = 'unknown_tool';
 /** One gateway instance, as returned by createSnipeItGateway. */
 export type SnipeItGateway = ReturnType<typeof createSnipeItGateway>;
 
+/** In front of an answer that did not fit the tool's fixed form: the call went through, the data is below as text. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
 /**
  * The handler's result as the gateway returns it: its data redacted twice
  * (values, keys and numbers by their string form), and only then serialised
- * after the summary, so a secret cannot survive in an escaped form.
+ * after the summary, so a secret cannot survive in an escaped form. For a tool
+ * with a fixed form, the final data is checked against it: an answer that does
+ * not fit is never refused, but goes on as text only, without structuredContent.
  */
-function normalizeResult(result: unknown, redactor: SecretRedactor, summary: string): GatewayToolResult {
+function normalizeResult(result: unknown, redactor: SecretRedactor, summary: string, output?: z.ZodObject): GatewayToolResult {
   const content = (result as { content?: unknown } | null)?.content;
   const text = Array.isArray(content) ? (content[0] as { text?: unknown } | undefined)?.text : undefined;
   let data: unknown = result;
@@ -664,7 +711,11 @@ function normalizeResult(result: unknown, redactor: SecretRedactor, summary: str
     }
   }
   // Twice: the second pass, the last step, also covers what the first inserted (the depth placeholder).
-  return jsonResult(summary, redactDeep(redactDeep(data, redactor), redactor));
+  const final = jsonResult(summary, redactDeep(redactDeep(data, redactor), redactor));
+  if (!output || output.safeParse(final.structuredContent).success) return final;
+  return {
+    content: [{ type: 'text', text: `${summary} ${OUTPUT_NOT_IN_FORM_NOTE}\n\n${JSON.stringify(final.structuredContent)}` }],
+  };
 }
 
 /**

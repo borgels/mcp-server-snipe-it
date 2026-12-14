@@ -40,9 +40,20 @@ export const GATEWAY_CAPABILITIES: readonly SnipeItCapability[] = [
     description: 'Search and filter hardware assets by status, model, category, location or assignee; or list assets due for audit or check-in.',
     risk: 'read',
     examples: [{ search: 'laptop', status: 'Deployed' }, { due: 'audits-overdue' }],
-    identifierFormats: ['Ids are numbers; status is RTD, Deployed, Undeployable, Archived or Requestable.'],
+    identifierFormats: ['Ids are numbers; status is RTD, Deployed, Pending, Undeployable, Archived or Requestable.'],
     safetyNotes: [LIST_NOTE, 'Custom fields are not returned.'],
     keywords: ['assets', 'hardware', 'udstyr', 'computer', 'laptop', 'pc', 'aktiver', 'audit', 'due'],
+  },
+  {
+    id: 'snipeit_get_asset_overview',
+    title: 'Asset overview (Snipe-IT)',
+    description:
+      'Counts of the assets in one call: in all, per status, due or overdue for audit, overdue for check-in, and per category, each with the list_assets filter behind it.',
+    risk: 'read',
+    examples: [{}],
+    identifierFormats: [],
+    safetyNotes: ['Counts only; list_assets with the filter given lists the assets.'],
+    keywords: ['overview', 'overblik', 'count', 'antal', 'how many', 'hvor mange', 'status', 'audit', 'revision', 'category', 'kategori'],
   },
   {
     id: 'snipeit_get_asset',

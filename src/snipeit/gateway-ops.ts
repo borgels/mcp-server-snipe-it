@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import type { QueryValue, SnipeItClient } from './client.js';
+import { assetList, assetOverview, dueSort } from './asset-answers.js';
 import { safePathSegment } from './path.js';
 
 /**
@@ -288,7 +289,7 @@ export async function checkConnection(client: SnipeItClient): Promise<unknown> {
 
 export interface GatewayListAssetsInput {
   search?: string;
-  status?: 'RTD' | 'Deployed' | 'Undeployable' | 'Archived' | 'Requestable';
+  status?: 'RTD' | 'Deployed' | 'Pending' | 'Undeployable' | 'Archived' | 'Requestable';
   statusId?: number;
   modelId?: number;
   categoryId?: number;
@@ -316,11 +317,17 @@ export async function listAssets(client: SnipeItClient, input: GatewayListAssets
     assigned_type: input.assignedTo === undefined ? undefined : ASSIGNED_TYPES[input.assignedType ?? 'user'],
     ...page(input),
   };
+  const { limit, offset } = page(input) as { limit: number; offset: number };
   if (input.due) {
     const [kind, state] = input.due.split('-') as ['audits' | 'checkins', 'due' | 'overdue'];
-    return list(await client.get(`/hardware/${kind}/${state}`, query), ASSET);
+    return assetList(await client.get(`/hardware/${kind}/${state}`, { ...query, ...dueSort(kind) }), offset, limit);
   }
-  return list(await client.get('/hardware', query), ASSET);
+  return assetList(await client.get('/hardware', query), offset, limit);
+}
+
+/** Counts of the assets per status, due for audit or check-in, and per category (get_asset_overview). */
+export async function getAssetOverview(client: SnipeItClient): Promise<unknown> {
+  return assetOverview(client);
 }
 
 export async function getAsset(

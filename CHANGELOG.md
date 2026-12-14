@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.10.0 (2026-12-14)
+
+- Fixed answer forms (MCP `outputSchema`) in the embedded gateway. The
+  gateway's tool definitions and `snipeItToolCatalog` carry `outputSchema` for
+  the tools that have one, and a successful answer's `structuredContent` is
+  checked against it after redaction. An answer that does not fit is never
+  refused: it goes on as text only, without `structuredContent`, behind
+  `OUTPUT_NOT_IN_FORM_NOTE` (exported).
+- `list_assets` answers in a fixed form: `total` (on every page), `offset`,
+  `limit`, `complete` (false when Snipe-IT gave no total) and `rows`. Each row
+  has the same fields as before, every one always present (`null` when
+  Snipe-IT gave nothing): related records as `{id, name}`, `status_label` with
+  `status_type` and `status_meta` as Snipe-IT's fixed codes, `assigned_to`
+  with its `type`, dates and timestamps as `YYYY-MM-DD` (Snipe-IT gives no
+  offset), `warranty_months` as a number, and `purchase_cost` as a decimal
+  string with two decimals (read from either separator style; null when it
+  cannot be read without guessing). The HTML escaping of Snipe-IT's API
+  (`&amp;` and the like) is undone. The `due` lists ask for the earliest due
+  first. `status` also takes `Pending`.
+- New read tool `get_asset_overview` (no input), with a fixed form: assets in
+  all, per status (RTD, Deployed, Pending, Undeployable, Archived), due and
+  overdue for audit, overdue for check-in, and per asset category (most
+  first), each with the `list_assets` filter that lists the assets behind it.
+  Counts are read with `limit=1`; a count that cannot be read is `null` and
+  makes `complete` false.
+
 ## 0.9.1 (2026-11-30)
 
 - CI and publish workflows check out the code with `persist-credentials: false`,
