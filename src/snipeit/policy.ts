@@ -94,6 +94,7 @@ export const GATEWAY_READ_TOOLS: ReadonlySet<string> = new Set([
   'snipeit_search_capabilities',
   'snipeit_check_connection',
   'snipeit_list_assets',
+  'snipeit_get_asset_overview',
   'snipeit_get_asset',
   'snipeit_list_licenses',
   'snipeit_get_license',

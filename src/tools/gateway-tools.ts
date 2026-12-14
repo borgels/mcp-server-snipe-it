@@ -20,6 +20,7 @@ import {
   GATEWAY_MAX_LIMIT,
   getActivityReport,
   getAsset,
+  getAssetOverview,
   getLicense,
   listAccessories,
   listAssets,
@@ -170,7 +171,7 @@ export function registerSnipeItGatewayTools(server: McpServer, client: SnipeItCl
       title: 'List Snipe-IT assets',
       inputSchema: {
         search: text(200).optional(),
-        status: z.enum(['RTD', 'Deployed', 'Undeployable', 'Archived', 'Requestable']).optional(),
+        status: z.enum(['RTD', 'Deployed', 'Pending', 'Undeployable', 'Archived', 'Requestable']).optional(),
         statusId: id.optional(),
         modelId: id.optional(),
         categoryId: id.optional(),
@@ -185,6 +186,13 @@ export function registerSnipeItGatewayTools(server: McpServer, client: SnipeItCl
       annotations: READ_TOOL_ANNOTATIONS,
     },
     async input => runGatewayTool('snipeit_list_assets', input, () => listAssets(read('list_assets'), input)),
+  );
+
+  server.registerTool(
+    'snipeit_get_asset_overview',
+    { title: 'Get Snipe-IT asset overview', inputSchema: {}, annotations: READ_TOOL_ANNOTATIONS },
+    async input =>
+      runGatewayTool('snipeit_get_asset_overview', input, () => getAssetOverview(read('get_asset_overview'))),
   );
 
   server.registerTool(

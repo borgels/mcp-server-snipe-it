@@ -62,12 +62,18 @@ The module exports:
   `SnipeItGateway`, `InstancePolicy`, `AuditSink`, `GatewayToolDefinition`,
   `GatewayToolCatalogEntry`, `GatewayUpstreamOperation`, `GatewayToolResult`,
   `GatewayCallContext` and the JSON types such as `GatewayJsonObject`).
+- `list_assets` and `get_asset_overview` have a fixed answer form: their
+  definition and catalog entry carry `outputSchema` (JSON Schema, object
+  root), and a successful answer's `structuredContent` fits it. An answer that
+  does not fit goes on as text only, without `structuredContent`, behind
+  `OUTPUT_NOT_IN_FORM_NOTE`.
 
 | Tool | Risk | Default | Snipe-IT requests (on `baseUrl`) |
 |---|---|---|---|
 | `search_capabilities` | read | on | none |
 | `check_connection` | read | on | `GET /api/v1/users/me` |
 | `list_assets` | read | on | `GET /api/v1/hardware`, `GET /api/v1/hardware/audits/{state}`, `GET /api/v1/hardware/checkins/{state}` |
+| `get_asset_overview` | read | on | `GET /api/v1/hardware`, `GET /api/v1/hardware/audits/{state}`, `GET /api/v1/hardware/checkins/{state}`, `GET /api/v1/categories` |
 | `get_asset` | read | on | `GET /api/v1/hardware/{assetId}`, `GET /api/v1/hardware/bytag/{assetTag}`, `GET /api/v1/hardware/byserial/{serial}` |
 | `list_licenses` | read | on | `GET /api/v1/licenses` |
 | `get_license` | read | on | `GET /api/v1/licenses/{licenseId}`, `GET /api/v1/licenses/{licenseId}/seats` |

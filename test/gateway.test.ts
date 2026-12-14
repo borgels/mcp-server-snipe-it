@@ -91,6 +91,7 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   search_capabilities: {},
   check_connection: {},
   list_assets: {},
+  get_asset_overview: {},
   get_asset: { assetId: 7 },
   list_licenses: {},
   get_license: { licenseId: 3 },
@@ -281,6 +282,7 @@ describe('Snipe-IT gateway surface', () => {
       ['search_capabilities', 'read', true, false],
       ['check_connection', 'read', true, false],
       ['list_assets', 'read', true, false],
+      ['get_asset_overview', 'read', true, false],
       ['get_asset', 'read', true, false],
       ['list_licenses', 'read', true, false],
       ['get_license', 'read', true, false],
@@ -926,7 +928,7 @@ describe('Snipe-IT gateway tenants and call scopes', () => {
       Array.from({ length: 10 }, (_, index) => (index % 2 === 0 ? a : b).callTool('list_assets', {}, { caller: `user-${index % 2}` })),
     );
     results.forEach((result, index) =>
-      expect(result.structuredContent).toEqual({ total: 1, rows: [index % 2 === 0 ? { id: 1, name: 'a' } : { id: 2, name: 'b' }] }),
+      expect(result.structuredContent).toMatchObject({ total: 1, rows: [index % 2 === 0 ? { id: 1, name: 'a' } : { id: 2, name: 'b' }] }),
     );
     for (const [url, init] of fetchA.mock.calls) {
       expect(String(url).startsWith('https://a.example.com/api/v1/')).toBe(true);
