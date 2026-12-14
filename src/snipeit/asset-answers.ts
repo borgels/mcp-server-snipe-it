@@ -249,11 +249,14 @@ function assignee(value: unknown) {
   };
 }
 
-/** One Snipe-IT asset in the fixed row form. An id that is not a number is passed as it is, and fails the form. */
+/**
+ * One Snipe-IT asset in the fixed row form. An id that is not a number fails the form (the answer then goes on as text
+ * only): a text id as it is, anything else as null, so no nested value of Snipe-IT's ever leaves through it.
+ */
 export function assetRow(value: unknown): Json {
   const asset = asObject(value) ?? {};
   return {
-    id: int(asset.id) ?? asset.id ?? null,
+    id: int(asset.id) ?? (typeof asset.id === 'string' ? asset.id : null),
     name: text(asset.name),
     asset_tag: text(asset.asset_tag),
     serial: text(asset.serial),
@@ -335,9 +338,8 @@ export async function assetOverview(client: SnipeItClient): Promise<Json> {
   const categoryTotal = totalOf(categories);
   const rows = (categoryRows ?? [])
     .map(asObject)
+    // Snipe-IT filters by category_type itself; the type in its answer is a translated label, so it is not compared.
     .filter((row): row is Json => row !== undefined && int(row.id) !== null)
-    // Asset categories only, should Snipe-IT not filter by category_type.
-    .filter(row => typeof row.category_type !== 'string' || row.category_type.toLowerCase() === 'asset')
     .map(row => {
       const id = int(row.id) as number;
       const assets = int(row.assets_count) ?? int(row.item_count);

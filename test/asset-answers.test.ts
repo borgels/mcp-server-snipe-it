@@ -184,6 +184,15 @@ describe('list_assets in its fixed form', () => {
     expect(result.content[0]!.text).toContain(OUTPUT_NOT_IN_FORM_NOTE);
     expect(result.content[0]!.text).toContain('"asset_tag":"LAP-0042"');
   });
+
+  it('never passes a nested value of Snipe-IT on through an id that is not a number', async () => {
+    const odd = { ...IN_STOCK, id: { custom_fields: { recovery: 'NESTED-SECRET-VALUE' } } };
+    const result = await gateway(snipeit(() => jsonResponse({ total: 1, rows: [odd] }))).callTool('list_assets', {});
+    expect(result.structuredContent).toBeUndefined();
+    expect(result.content[0]!.text).toContain(OUTPUT_NOT_IN_FORM_NOTE);
+    expect(result.content[0]!.text).toContain('"id":null');
+    expect(JSON.stringify(result)).not.toContain('NESTED-SECRET-VALUE');
+  });
 });
 
 describe('the value mapping', () => {
@@ -230,12 +239,11 @@ function overviewSnipeit(overrides: { status?: number; categories?: unknown; fai
     if (url.pathname === '/api/v1/categories') {
       return jsonResponse(
         overrides.categories ?? {
-          total: 4,
+          total: 3,
           rows: [
             { id: 6, name: 'Skærme', category_type: 'asset', assets_count: 22 },
             { id: 5, name: 'Bærbare', category_type: 'asset', assets_count: 48 },
-            { id: 9, name: 'Telefoner', category_type: 'asset', assets_count: 0 },
-            { id: 2, name: 'Kontorpakke', category_type: 'license', item_count: 30 },
+            { id: 9, name: 'Telefoner', category_type: 'Aktiv', assets_count: 0 },
           ],
         },
       );
@@ -280,6 +288,7 @@ describe('get_asset_overview', () => {
     for (const [method, url] of requests) {
       expect(method).toBe('GET');
       if (url.pathname !== '/api/v1/categories') expect(url.searchParams.get('limit')).toBe('1');
+      else expect(url.searchParams.get('category_type')).toBe('asset');
     }
     // The filters it names are valid list_assets input.
     for (const row of [...(result.structuredContent as { by_status: Array<{ filter: object }> }).by_status]) {
